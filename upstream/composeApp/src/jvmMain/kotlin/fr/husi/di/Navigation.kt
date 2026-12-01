@@ -13,7 +13,7 @@ import fr.husi.ui.LocalNavigator
 import fr.husi.ui.log.LogcatScreen
 import fr.husi.ui.MainScreenScope
 import fr.husi.ui.MainViewModel
-import fr.husi.ui.SnackbarEmitter
+import fr.husi.compose.SnackbarEmitter
 import fr.husi.ui.NavRoutes
 import fr.husi.ui.PluginScreen
 import fr.husi.ui.ProfilePickerController
@@ -252,6 +252,7 @@ internal val commonNavigationModule = module {
                 initialText = route.initialText,
                 resultKey = route.resultKey,
                 schema = route.schema,
+                showPluginPlaceholders = route.showPluginPlaceholders,
                 onBack = { navigator.popBackStack() },
             )
         }

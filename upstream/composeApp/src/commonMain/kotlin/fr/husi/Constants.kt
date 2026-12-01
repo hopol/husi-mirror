@@ -105,6 +105,7 @@ object Key {
 
     const val MIXED_PORT = "mixedPort"
     const val ALLOW_ACCESS = "allowAccess"
+    const val LOCAL_NETWORK_PERMISSION_DENIAL_SHOWN = "localNetworkPermissionDenialShown"
     const val SHOW_GROUP_IN_NOTIFICATION = "showGroupInNotification"
     const val SPEED_INTERVAL = "speedInterval"
     const val SHOW_DIRECT_SPEED = "showDirectSpeed"
@@ -149,6 +150,7 @@ object Key {
     const val PROVIDER_JUICITY = "providerJuicity"
     const val PROVIDER_NAIVE = "providerNaive"
     const val CUSTOM_PLUGIN_PREFIX = "customPluginPrefix"
+    const val APPROVED_CUSTOM_PLUGIN_IDS = "approvedCustomPluginIds"
 
     const val ACQUIRE_WAKE_LOCK = "acquireWakeLock"
 

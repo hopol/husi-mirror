@@ -3,6 +3,7 @@ package fr.husi.ui.profile
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import fr.husi.fmt.shadowquic.ShadowQUICBean
+import fr.husi.fmt.shadowquic.parseSunnyQUICExtraPaths
 import fr.husi.ktx.applyDefaultValues
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,8 @@ internal data class ShadowQUICUiState(
     val mtuDiscovery: Boolean = false,
     val blackholeDetection: Boolean = false,
     val subProtocol: Int = ShadowQUICBean.SUB_PROTOCOL_SHADOW_QUIC,
+    val hopInterval: String = "",
+    val hopIntervalJitter: String = "",
 
     val extraPaths: String = "",
     val maxPaths: Int = 0,
@@ -64,11 +67,13 @@ internal class ShadowQUICSettingsViewModel : ProfileEditorViewModel<ShadowQUICBe
                 mtuDiscovery = mtuDiscovery,
                 blackholeDetection = blackholeDetection,
                 subProtocol = subProtocol,
+                hopInterval = hopInterval,
+                hopIntervalJitter = hopIntervalJitter,
 
                 extraPaths = extraPaths,
                 maxPaths = maxPaths.coerceIn(
                     0,
-                    extraPaths.lines().count { path -> path.isNotBlank() },
+                    parseSunnyQUICExtraPaths(extraPaths).size,
                 ),
                 certificates = certificates,
             )
@@ -96,6 +101,8 @@ internal class ShadowQUICSettingsViewModel : ProfileEditorViewModel<ShadowQUICBe
         mtuDiscovery = state.mtuDiscovery
         blackholeDetection = state.blackholeDetection
         subProtocol = state.subProtocol
+        hopInterval = state.hopInterval
+        hopIntervalJitter = state.hopIntervalJitter
 
         extraPaths = state.extraPaths
         maxPaths = state.maxPaths
@@ -124,6 +131,14 @@ internal class ShadowQUICSettingsViewModel : ProfileEditorViewModel<ShadowQUICBe
 
     fun setPort(port: Int) {
         uiState.update { it.copy(port = port) }
+    }
+
+    fun setHopInterval(interval: String) {
+        uiState.update { it.copy(hopInterval = interval) }
+    }
+
+    fun setHopIntervalJitter(jitter: String) {
+        uiState.update { it.copy(hopIntervalJitter = jitter) }
     }
 
     fun setUsername(username: String) {
@@ -188,7 +203,7 @@ internal class ShadowQUICSettingsViewModel : ProfileEditorViewModel<ShadowQUICBe
                 extraPaths = extraPaths,
                 maxPaths = state.maxPaths.coerceIn(
                     0,
-                    extraPaths.lines().count { path -> path.isNotBlank() },
+                    parseSunnyQUICExtraPaths(extraPaths).size,
                 ),
             )
         }
@@ -199,7 +214,7 @@ internal class ShadowQUICSettingsViewModel : ProfileEditorViewModel<ShadowQUICBe
             state.copy(
                 maxPaths = maxPaths.coerceIn(
                     0,
-                    state.extraPaths.lines().count { path -> path.isNotBlank() },
+                    parseSunnyQUICExtraPaths(state.extraPaths).size,
                 ),
             )
         }
