@@ -1,5 +1,5 @@
-commit=aaa9ebe74101dcbe9dd2a28eb4dd0b11a643d856
-timestamp=2026-12-06T09:49:50Z
+commit=6387c286dbe665f68a17d21f9247c90e2aa94843
+timestamp=2026-12-11T17:34:21Z
 upstream_url=https://github.com/xchacha20-poly1305/husi
 upstream_branch=dev
-version=2.4.5
+version=2.4.6
