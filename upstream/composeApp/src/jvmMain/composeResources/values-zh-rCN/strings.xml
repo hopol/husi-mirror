@@ -285,6 +285,7 @@
     <string name="need_restart">重新启动应用程序以应用更改</string>
     <string name="protocol_version">协议版本</string>
     <string name="disable_version_fallback">禁用版本回退</string>
+    <string name="connection_rotation_interval">连接轮换间隔</string>
     <string name="masque_warp_mode">WARP 模式</string>
     <string name="masque_warp_mode_summary">使用 Cloudflare WARP 协议及 HTTP/2 兼容设置</string>
     <string name="snell_user_key">用户密钥</string>
@@ -364,6 +365,8 @@
     <string name="route_action">路由动作</string>
     <string name="route_options">路由选项</string>
     <string name="tls_fragment">TLS 分片</string>
+    <string name="tls_fragment_segment">TCP 分段</string>
+    <string name="tls_fragment_disorder">TCP 乱序分段</string>
     <string name="tls_fragment_fallback_delay">TLS 分片回退延迟</string>
     <string name="tls_record_fragment">TLS 记录分片</string>
     <string name="tls_spoof">TLS 伪造 SNI</string>
@@ -564,4 +567,6 @@
     <string name="ikev2_post_quantum">后量子密钥交换</string>
     <string name="ikev2_post_quantum_preferred">优先</string>
     <string name="ikev2_post_quantum_required">强制</string>
+    <string name="sstp_auth_methods">认证方法</string>
+    <string name="sstp_eap_identity">EAP 身份</string>
 </resources>

@@ -29,6 +29,7 @@ import fr.husi.fmt.plugin.CustomPluginBean
 import fr.husi.fmt.shadowquic.ShadowQUICBean
 import fr.husi.fmt.shadowquic.buildShadowQUICConfig
 import fr.husi.fmt.socks.SOCKSBean
+import fr.husi.fmt.sstp.SSTPBean
 import fr.husi.fmt.tailscale.TailcatBean
 import fr.husi.fmt.tailscale.TailscaleBean
 import fr.husi.ktx.applyDefaultValues
@@ -81,7 +82,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
     @Test
     fun `buildConfig for URL test applies server domain strategy`() = runBlocking {
-        DataStore.networkStrategy.set(SingBoxOptions.STRATEGY_PREFER_IPV6)
+        DataStore.networkStrategy.set(SingBoxConstants.STRATEGY_PREFER_IPV6)
 
         val group = ProxyGroup(name = "group").applyDefaultValues()
         group.id = SagerDatabase.groupDao.createGroup(group)
@@ -100,7 +101,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         assertEquals(TAG_DNS_LOCAL, domainResolver["server"]?.jsonPrimitive?.content)
         assertEquals(
-            SingBoxOptions.STRATEGY_PREFER_IPV6,
+            SingBoxConstants.STRATEGY_PREFER_IPV6,
             domainResolver["strategy"]?.jsonPrimitive?.content,
         )
     }
@@ -220,7 +221,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             it["preferred_by"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf(TAG_DNS_MDNS)
         }
 
-        assertEquals(SingBoxOptions.DNS_TYPE_MDNS, mdnsServer["type"]?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.DNS_TYPE_MDNS, mdnsServer["type"]?.jsonPrimitive?.content)
         assertEquals(
             listOf("wlan0", "eth0", "ap0"),
             mdnsServer["interface"]!!.jsonArray.map { it.jsonPrimitive.content },
@@ -244,7 +245,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertEndpointDNS(
                 buildConfig(proxy),
                 "openconnect",
-                SingBoxOptions.DNS_TYPE_OPENCONNECT,
+                SingBoxConstants.DNS_TYPE_OPENCONNECT,
             )
         }
 
@@ -262,7 +263,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             )
             proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
-            assertEndpointDNS(buildConfig(proxy), "openvpn", SingBoxOptions.DNS_TYPE_OPENVPN)
+            assertEndpointDNS(buildConfig(proxy), "openvpn", SingBoxConstants.DNS_TYPE_OPENVPN)
         }
 
     @Test
@@ -280,7 +281,26 @@ class ConfigBuilderTest : HusiKoinTest() {
             )
             proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
-            assertEndpointDNS(buildConfig(proxy), "ikev2", SingBoxOptions.DNS_TYPE_IKEV2)
+            assertEndpointDNS(buildConfig(proxy), "ikev2", SingBoxConstants.DNS_TYPE_IKEV2)
+        }
+
+    @Test
+    fun `buildConfig should add endpoint DNS server and preferred rule for SSTP`() =
+        runBlocking {
+            val group = ProxyGroup(name = "group").applyDefaultValues()
+            group.id = SagerDatabase.groupDao.createGroup(group)
+            val proxy = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
+                SSTPBean().apply {
+                    name = "sstp"
+                    serverAddress = "sstp.example.com"
+                    serverPort = 443
+                    username = "alice"
+                    password = "secret"
+                }.applyDefaultValues(),
+            )
+            proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
+
+            assertEndpointDNS(buildConfig(proxy), "sstp", SingBoxConstants.DNS_TYPE_SSTP)
         }
 
     @Test
@@ -295,14 +315,14 @@ class ConfigBuilderTest : HusiKoinTest() {
             )
             proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
-            assertEndpointDNS(buildConfig(proxy), "tailscale", SingBoxOptions.DNS_TYPE_TAILSCALE)
+            assertEndpointDNS(buildConfig(proxy), "tailscale", SingBoxConstants.DNS_TYPE_TAILSCALE)
         }
 
     @Test
     fun `buildConfig should advertise Fake DNS ranges for Tailscale only while Fake DNS is enabled`() =
         runBlocking {
             disableFakeDns()
-            DataStore.networkStrategy.set(SingBoxOptions.STRATEGY_PREFER_IPV6)
+            DataStore.networkStrategy.set(SingBoxConstants.STRATEGY_PREFER_IPV6)
             DataStore.fakeDNSRange4.set("198.51.100.0/24")
             DataStore.fakeDNSRange6.set("2001:2::/48")
             val group = ProxyGroup(name = "group").applyDefaultValues()
@@ -1599,7 +1619,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         assertEquals("urltest", result.metadata.mainTag)
         assertEquals(
-            SingBoxOptions.TYPE_URLTEST,
+            SingBoxConstants.TYPE_URLTEST,
             outbounds["urltest"]!!["type"]?.jsonPrimitive?.content,
         )
         assertEquals(
@@ -1608,7 +1628,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         )
         assertEquals(null, outbounds["endpoint"])
         assertEquals(
-            SingBoxOptions.TYPE_OPENVPN_CLIENT,
+            SingBoxConstants.TYPE_OPENVPN_CLIENT,
             endpoints["endpoint"]!!["type"]?.jsonPrimitive?.content,
         )
         assertEquals("exit", endpoints["endpoint"]!!["detour"]?.jsonPrimitive?.content)
@@ -1936,14 +1956,14 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val dnsRules = parseDnsRules(buildConfig(proxy))
         val evaluateIndex = dnsRules.indexOfFirst {
-            it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE
+            it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE
         }
 
         assertTrue(evaluateIndex >= 0)
         assertEquals(TAG_DNS_REMOTE, dnsRules[evaluateIndex]["server"]?.jsonPrimitive?.content)
 
         val responseRule = dnsRules[evaluateIndex + 1]
-        assertEquals(SingBoxOptions.ACTION_ROUTE, responseRule["action"]?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.ACTION_ROUTE, responseRule["action"]?.jsonPrimitive?.content)
         assertEquals("true", responseRule["match_response"]?.jsonPrimitive?.content)
         assertEquals(TAG_DNS_DIRECT, responseRule["server"]?.jsonPrimitive?.content)
         assertEquals(
@@ -1976,14 +1996,14 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val dnsRules = parseDnsRules(buildConfig(proxy))
         val evaluateIndex = dnsRules.indexOfFirst {
-            it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE
+            it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE
         }
 
         assertTrue(evaluateIndex >= 0)
         assertEquals(TAG_DNS_REMOTE, dnsRules[evaluateIndex]["server"]?.jsonPrimitive?.content)
 
         val responseRule = dnsRules[evaluateIndex + 1]
-        assertEquals(SingBoxOptions.ACTION_RESPOND, responseRule["action"]?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.ACTION_RESPOND, responseRule["action"]?.jsonPrimitive?.content)
         assertEquals("true", responseRule["match_response"]?.jsonPrimitive?.content)
         assertEquals(null, responseRule["server"])
         assertEquals(
@@ -2018,7 +2038,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals(
             -1,
             dnsRules.indexOfFirst {
-                it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE
+                it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE
             },
         )
 
@@ -2054,7 +2074,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val dnsRules = parseDnsRules(buildConfig(proxy))
         val evaluateIndex = dnsRules.indexOfFirst {
-            it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE
+            it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE
         }
 
         assertTrue(evaluateIndex >= 0)
@@ -2095,7 +2115,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals(
             -1,
             dnsRules.indexOfFirst {
-                it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE
+                it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE
             },
         )
 
@@ -2105,6 +2125,50 @@ class ConfigBuilderTest : HusiKoinTest() {
         }
         assertNotNull(routeRule)
         assertEquals(null, routeRule["match_response"])
+    }
+
+    @Test
+    fun `buildConfig should emit route_only on resolve action only when enabled`() = runBlocking {
+        val group = ProxyGroup(name = "group").applyDefaultValues()
+        group.id = SagerDatabase.groupDao.createGroup(group)
+        val proxy = createSocksProxy(
+            groupId = group.id,
+            order = 1,
+            name = "main",
+            host = "1.1.1.1",
+            port = 1080,
+        )
+        ProfileManager.createRule(
+            RuleEntity(
+                enabled = true,
+                name = "resolve-route-only",
+                domains = "full:route-only.example",
+                action = SingBoxConstants.ACTION_RESOLVE,
+                resolveRouteOnly = true,
+            ),
+        )
+        ProfileManager.createRule(
+            RuleEntity(
+                enabled = true,
+                name = "resolve-default",
+                domains = "full:default-resolve.example",
+                action = SingBoxConstants.ACTION_RESOLVE,
+                resolveRouteOnly = false,
+            ),
+        )
+
+        val resolveRules = parseRouteRules(buildConfig(proxy)).filter {
+            it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_RESOLVE
+        }
+        val routeOnlyRule = resolveRules.first {
+            it["domain"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf("route-only.example")
+        }
+        val defaultRule = resolveRules.first {
+            it["domain"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf("default-resolve.example")
+        }
+
+        assertEquals(true, routeOnlyRule["route_only"]?.jsonPrimitive?.content?.toBooleanStrict())
+        assertEquals(null, defaultRule["route_only"])
     }
 
     @Test
@@ -2123,13 +2187,13 @@ class ConfigBuilderTest : HusiKoinTest() {
                 enabled = true,
                 name = "bypass-kernel",
                 domains = "full:bypass.example",
-                action = SingBoxOptions.ACTION_BYPASS,
+                action = SingBoxConstants.ACTION_BYPASS,
             ),
         )
 
         val result = buildConfig(proxy)
         val bypassRule = parseRouteRules(result).first {
-            it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_BYPASS
+            it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_BYPASS
         }
 
         assertEquals("main", bypassRule["outbound"]?.jsonPrimitive?.content)
@@ -2140,7 +2204,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals(
             -1,
             parseDnsRules(result).indexOfFirst {
-                it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_BYPASS
+                it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_BYPASS
             },
         )
     }
@@ -2168,7 +2232,7 @@ class ConfigBuilderTest : HusiKoinTest() {
                 enabled = true,
                 name = "bypass-custom-fallback",
                 domains = "full:custom-fallback.example",
-                action = SingBoxOptions.ACTION_BYPASS,
+                action = SingBoxConstants.ACTION_BYPASS,
                 outbound = fallback.id,
             ),
         )
@@ -2177,7 +2241,7 @@ class ConfigBuilderTest : HusiKoinTest() {
                 enabled = true,
                 name = "bypass-proxy-fallback",
                 domains = "full:proxy-fallback.example",
-                action = SingBoxOptions.ACTION_BYPASS,
+                action = SingBoxConstants.ACTION_BYPASS,
                 outbound = RuleEntity.OUTBOUND_PROXY,
             ),
         )
@@ -2221,7 +2285,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         )
 
         assertEquals(
-            SingBoxOptions.TYPE_BRIDGE,
+            SingBoxConstants.TYPE_BRIDGE,
             parseOutbounds(buildConfig(proxy))[TAG_BRIDGE]?.get("type")?.jsonPrimitive?.content,
         )
     }
@@ -2252,7 +2316,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
             val dnsRules = parseDnsRules(buildConfig(proxy))
             val evaluateIndex = dnsRules.indexOfFirst {
-                it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE
+                it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE
             }
 
             assertTrue(evaluateIndex >= 0)
@@ -2308,12 +2372,12 @@ class ConfigBuilderTest : HusiKoinTest() {
             it["clash_mode"]?.jsonPrimitive?.content == RuleEntity.MODE_GLOBAL
         }
         assertEquals(TAG_DNS_REMOTE, globalRule["server"]?.jsonPrimitive?.content)
-        assertEquals(SingBoxOptions.ACTION_ROUTE, globalRule["action"]?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.ACTION_ROUTE, globalRule["action"]?.jsonPrimitive?.content)
         val directRule = dnsRules.first {
             it["clash_mode"]?.jsonPrimitive?.content == RuleEntity.MODE_DIRECT
         }
         assertEquals(TAG_DNS_DIRECT, directRule["server"]?.jsonPrimitive?.content)
-        assertEquals(SingBoxOptions.ACTION_ROUTE, directRule["action"]?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.ACTION_ROUTE, directRule["action"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -2509,10 +2573,37 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertEquals(
                 -1,
                 dnsRules.indexOfFirst {
-                    it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE &&
+                    it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE &&
                         it["domain"] != null
                 },
             )
+        }
+
+    @Test
+    fun `buildConfig should answer HTTPS and SVCB queries empty only with fake DNS`() =
+        runBlocking {
+            val group = ProxyGroup(name = "group").applyDefaultValues()
+            group.id = SagerDatabase.groupDao.createGroup(group)
+            val proxy = createSocksProxy(
+                groupId = group.id,
+                order = 1,
+                name = "main",
+                host = "1.1.1.1",
+                port = 1080,
+            )
+
+            suspend fun svcbRule() = parseDnsRules(buildConfig(proxy)).firstOrNull {
+                it["query_type"]?.jsonArray?.map { item -> item.jsonPrimitive.content } ==
+                    listOf("HTTPS", "SVCB")
+            }
+
+            DataStore.enableFakeDns.set(false)
+            assertEquals(null, svcbRule())
+
+            DataStore.enableFakeDns.set(true)
+            val rule = svcbRule()!!
+            assertEquals(SingBoxConstants.ACTION_PREDEFINED, rule["action"]?.jsonPrimitive?.content)
+            assertEquals(SingBoxConstants.RCODE_NOERROR, rule["rcode"]?.jsonPrimitive?.content)
         }
 
     @Test
@@ -2542,7 +2633,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
             val dnsRules = parseDnsRules(buildConfig(proxy))
             val evaluateIndex = dnsRules.indexOfFirst {
-                it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_EVALUATE &&
+                it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_EVALUATE &&
                     it["tag"] == null
             }
             assertTrue(evaluateIndex >= 0)
@@ -2552,7 +2643,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
             val responseRule = dnsRules[evaluateIndex + 1]
             assertEquals(
-                SingBoxOptions.ACTION_RESPOND,
+                SingBoxConstants.ACTION_RESPOND,
                 responseRule["action"]?.jsonPrimitive?.content,
             )
             assertEquals("true", responseRule["match_response"]?.jsonPrimitive?.content)
@@ -2821,7 +2912,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         val result = buildConfig(proxy)
         val server = assertNotNull(parseDnsServers(result)[TAG_DNS_OUTBOUND])
 
-        assertEquals(SingBoxOptions.DNS_TYPE_TCP, server["type"]?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.DNS_TYPE_TCP, server["type"]?.jsonPrimitive?.content)
         assertEquals("1.1.1.1", server["server"]?.jsonPrimitive?.content)
         assertEquals(null, server["detour"])
         assertEquals(
@@ -2996,7 +3087,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         val pluginPort = result.metadata.externalIndex.single().chain.keys.single()
         assertTrue(
             parseRouteRules(result).none {
-                it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_BYPASS
+                it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_BYPASS
             },
         )
 
@@ -3028,7 +3119,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         )
 
         val protectServices = parseServicesOrEmpty(buildConfig(proxy)).filter {
-            it["type"]?.jsonPrimitive?.content == SingBoxOptions.TYPE_PROTECT
+            it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_PROTECT
         }
 
         assertEquals(protectPath, protectServices.single()["path"]?.jsonPrimitive?.content)
@@ -3051,7 +3142,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         suspend fun verifyPeer(allowAppsBypassVpn: Boolean): Boolean? {
             DataStore.allowAppsBypassVpn.set(allowAppsBypassVpn)
             return parseServicesOrEmpty(buildConfig(proxy)).single {
-                it["type"]?.jsonPrimitive?.content == SingBoxOptions.TYPE_PROTECT
+                it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_PROTECT
             }["verify_peer"]?.jsonPrimitive?.boolean
         }
 
@@ -3148,12 +3239,12 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertEquals("1.1.1.1", bean.finalAddress)
             assertEquals(8964, bean.finalPort)
             assertTrue(result.metadata.protectedPluginPorts.isEmpty())
-            assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxOptions.TYPE_DIRECT })
+            assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
             val pluginPort = result.metadata.externalIndex.single().chain.keys.single()
             val spec = buildPluginSpecs(result.metadata, mapOf(pluginPort to PluginConfig(proxy.type, "{}"))).single()
             assertEquals(link.absolutePath, spec.command.first())
             val bypass = parseRouteRules(result).first()
-            assertEquals(SingBoxOptions.ACTION_BYPASS, bypass["action"]?.jsonPrimitive?.content)
+            assertEquals(SingBoxConstants.ACTION_BYPASS, bypass["action"]?.jsonPrimitive?.content)
             assertEquals(TAG_DIRECT, bypass["outbound"]?.jsonPrimitive?.content)
             assertEquals(
                 listOf(executable.canonicalPath),
@@ -3165,7 +3256,7 @@ class ConfigBuilderTest : HusiKoinTest() {
                 assertEquals(LOCALHOST4, mappedBean.finalAddress)
                 assertTrue(
                     parseRouteRules(result).none {
-                        it["action"]?.jsonPrimitive?.content == SingBoxOptions.ACTION_BYPASS
+                        it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_BYPASS
                     },
                 )
             }
@@ -3217,11 +3308,11 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         assertEquals(proxy.id, chainEntry.value.id)
         val outbound = assertNotNull(parseOutbounds(result)[result.metadata.mainTag])
-        assertEquals(SingBoxOptions.TYPE_SOCKS, outbound["type"]?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.TYPE_SOCKS, outbound["type"]?.jsonPrimitive?.content)
         assertEquals(LOCALHOST4, outbound["server"]?.jsonPrimitive?.content)
         assertEquals(pluginPort, outbound["server_port"]?.jsonPrimitive?.int)
         assertTrue(result.metadata.protectedPluginPorts.isEmpty())
-        assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxOptions.TYPE_DIRECT })
+        assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
     }
 
     @Test
@@ -3245,7 +3336,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             val result = buildConfig(proxy)
             val bean = result.metadata.externalIndex.single().chain.values.single().requireBean()
             val directInbound = parseInbounds(result).single {
-                it["type"]?.jsonPrimitive?.content == SingBoxOptions.TYPE_DIRECT
+                it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT
             }
             val mappingPort = directInbound["listen_port"]!!.jsonPrimitive.int
             val mappingTag = directInbound["tag"]!!.jsonPrimitive.content
@@ -3287,7 +3378,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertEquals(setOf(pluginPort), result.metadata.protectedPluginPorts)
             assertEquals("1.1.1.1", bean.finalAddress)
             assertEquals(443, bean.finalPort)
-            assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxOptions.TYPE_DIRECT })
+            assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
         }
 
     @Test
@@ -3466,14 +3557,14 @@ class ConfigBuilderTest : HusiKoinTest() {
         tags.forEachIndexed { index, tag ->
             val evaluate = rules[index]
             assertEquals(
-                SingBoxOptions.ACTION_EVALUATE,
+                SingBoxConstants.ACTION_EVALUATE,
                 evaluate["action"]?.jsonPrimitive?.content,
             )
             assertEquals(tag, evaluate["server"]?.jsonPrimitive?.content)
             assertEquals(tag, evaluate["tag"]?.jsonPrimitive?.content)
             val respond = rules[tags.size + index]
             assertEquals(
-                SingBoxOptions.ACTION_RESPOND,
+                SingBoxConstants.ACTION_RESPOND,
                 respond["action"]?.jsonPrimitive?.content,
             )
             assertEquals(tag, respond["match_response"]?.jsonPrimitive?.content)
@@ -3573,12 +3664,12 @@ class ConfigBuilderTest : HusiKoinTest() {
         DataStore.certProvider.set(CertProvider.CHROME)
         val chromeCert = Json.parseToJsonElement(buildConfig(proxy, forExport = true).configJson)
             .jsonObject["certificate"]?.jsonObject
-        assertEquals(SingBoxOptions.CERTIFICATE_STORE_CHROME, chromeCert?.get("store")?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.CERTIFICATE_STORE_CHROME, chromeCert?.get("store")?.jsonPrimitive?.content)
 
         DataStore.certProvider.set(CertProvider.MOZILLA)
         val mozillaCert = Json.parseToJsonElement(buildConfig(proxy, forExport = true).configJson)
             .jsonObject["certificate"]?.jsonObject
-        assertEquals(SingBoxOptions.CERTIFICATE_STORE_MOZILLA, mozillaCert?.get("store")?.jsonPrimitive?.content)
+        assertEquals(SingBoxConstants.CERTIFICATE_STORE_MOZILLA, mozillaCert?.get("store")?.jsonPrimitive?.content)
 
         DataStore.certProvider.set(CertProvider.SYSTEM)
         val systemCert = Json.parseToJsonElement(buildConfig(proxy, forExport = true).configJson)
@@ -3609,7 +3700,7 @@ class ConfigBuilderTest : HusiKoinTest() {
                 externalAssetsDir = assetsDir,
                 isAndroid = true,
             )
-            assertEquals(SingBoxOptions.CERTIFICATE_STORE_CHROME, androidChrome?.store)
+            assertEquals(SingBoxConstants.CERTIFICATE_STORE_CHROME, androidChrome?.store)
             assertEquals(pem.lines(), androidChrome?.certificate?.toList())
 
             val androidSystem = buildExportCertificateOptions(

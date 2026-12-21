@@ -11,25 +11,26 @@ import fr.husi.fmt.SingBoxOptions.OutboundMultiplexOptions
 import fr.husi.fmt.SingBoxOptions.OutboundRealityOptions
 import fr.husi.fmt.SingBoxOptions.OutboundTLSOptions
 import fr.husi.fmt.SingBoxOptions.OutboundUTLSOptions
-import fr.husi.fmt.SingBoxOptions.TYPE_ANYTLS
-import fr.husi.fmt.SingBoxOptions.TYPE_HTTP
-import fr.husi.fmt.SingBoxOptions.TYPE_HYSTERIA
-import fr.husi.fmt.SingBoxOptions.TYPE_HYSTERIA2
-import fr.husi.fmt.SingBoxOptions.TYPE_IKEV2_CLIENT
-import fr.husi.fmt.SingBoxOptions.TYPE_MASQUE_CLIENT
-import fr.husi.fmt.SingBoxOptions.TYPE_NAIVE
-import fr.husi.fmt.SingBoxOptions.TYPE_OPENCONNECT
-import fr.husi.fmt.SingBoxOptions.TYPE_OPENVPN_CLIENT
-import fr.husi.fmt.SingBoxOptions.TYPE_SHADOWSOCKS
-import fr.husi.fmt.SingBoxOptions.TYPE_SNELL
-import fr.husi.fmt.SingBoxOptions.TYPE_SOCKS
-import fr.husi.fmt.SingBoxOptions.TYPE_SSH
-import fr.husi.fmt.SingBoxOptions.TYPE_TAILCAT
-import fr.husi.fmt.SingBoxOptions.TYPE_TROJAN
-import fr.husi.fmt.SingBoxOptions.TYPE_TUIC
-import fr.husi.fmt.SingBoxOptions.TYPE_VLESS
-import fr.husi.fmt.SingBoxOptions.TYPE_VMESS
-import fr.husi.fmt.SingBoxOptions.TYPE_WIREGUARD
+import fr.husi.fmt.SingBoxConstants.TYPE_ANYTLS
+import fr.husi.fmt.SingBoxConstants.TYPE_HTTP
+import fr.husi.fmt.SingBoxConstants.TYPE_HYSTERIA
+import fr.husi.fmt.SingBoxConstants.TYPE_HYSTERIA2
+import fr.husi.fmt.SingBoxConstants.TYPE_IKEV2_CLIENT
+import fr.husi.fmt.SingBoxConstants.TYPE_MASQUE_CLIENT
+import fr.husi.fmt.SingBoxConstants.TYPE_NAIVE
+import fr.husi.fmt.SingBoxConstants.TYPE_OPENCONNECT
+import fr.husi.fmt.SingBoxConstants.TYPE_OPENVPN_CLIENT
+import fr.husi.fmt.SingBoxConstants.TYPE_SHADOWSOCKS
+import fr.husi.fmt.SingBoxConstants.TYPE_SNELL
+import fr.husi.fmt.SingBoxConstants.TYPE_SOCKS
+import fr.husi.fmt.SingBoxConstants.TYPE_SSH
+import fr.husi.fmt.SingBoxConstants.TYPE_SSTP_CLIENT
+import fr.husi.fmt.SingBoxConstants.TYPE_TAILCAT
+import fr.husi.fmt.SingBoxConstants.TYPE_TROJAN
+import fr.husi.fmt.SingBoxConstants.TYPE_TUIC
+import fr.husi.fmt.SingBoxConstants.TYPE_VLESS
+import fr.husi.fmt.SingBoxConstants.TYPE_VMESS
+import fr.husi.fmt.SingBoxConstants.TYPE_WIREGUARD
 import fr.husi.fmt.anytls.AnyTLSBean
 import fr.husi.fmt.anytls.buildSingBoxOutboundAnyTLSBean
 import fr.husi.fmt.anytls.parseAnyTLSOutbound
@@ -76,6 +77,9 @@ import fr.husi.fmt.socks.parseSocksOutbound
 import fr.husi.fmt.ssh.SSHBean
 import fr.husi.fmt.ssh.buildSingBoxOutboundSSHBean
 import fr.husi.fmt.ssh.parseSSHOutbound
+import fr.husi.fmt.sstp.SSTPBean
+import fr.husi.fmt.sstp.buildSingBoxEndpointSSTPBean
+import fr.husi.fmt.sstp.parseSSTPEndpoint
 import fr.husi.fmt.tailscale.TailcatBean
 import fr.husi.fmt.tailscale.TailscaleBean
 import fr.husi.fmt.tailscale.buildSingBoxEndpointTailscaleBean
@@ -118,6 +122,25 @@ fun migrateDeletedCongestionControl(congestionControl: String): String {
     }
 }
 
+fun migrateLegacyTlsFragment(fragment: Boolean, recordFragment: Boolean): String {
+    return when {
+        fragment -> SingBoxConstants.TLS_FRAGMENT_SEGMENT
+        recordFragment -> SingBoxConstants.TLS_FRAGMENT_RECORD
+        else -> ""
+    }
+}
+
+private fun parseTlsFragmentOption(value: Any): String? {
+    if (value is Boolean) {
+        return if (value) SingBoxConstants.TLS_FRAGMENT_SEGMENT else null
+    }
+    return when (val raw = value.toString()) {
+        "true" -> SingBoxConstants.TLS_FRAGMENT_SEGMENT
+        "false", "" -> null
+        else -> raw
+    }
+}
+
 private const val PEM_TYPE_ECH_CONFIGS = "ECH CONFIGS"
 
 fun String.toECHOneLine(): String {
@@ -145,6 +168,7 @@ fun AbstractBean.toJsonStringKxs(): String = when (this) {
     is OpenConnectBean -> kxs.encodeToString(this)
     is OpenVPNBean -> kxs.encodeToString(this)
     is IKEv2Bean -> kxs.encodeToString(this)
+    is SSTPBean -> kxs.encodeToString(this)
     is ShadowQUICBean -> kxs.encodeToString(this)
     is ShadowsocksBean -> kxs.encodeToString(this)
     is ShadowTLSBean -> kxs.encodeToString(this)
@@ -191,6 +215,9 @@ suspend fun buildSingBoxOutbound(bean: AbstractBean): String = when (bean) {
 
     is IKEv2Bean ->
         kxs.encodeToString(buildSingBoxEndpointIKEv2Bean(bean).apply { tag = bean.name })
+
+    is SSTPBean ->
+        kxs.encodeToString(buildSingBoxEndpointSSTPBean(bean).apply { tag = bean.name })
 
     is MASQUEBean ->
         kxs.encodeToString(buildSingBoxEndpointMASQUEBean(bean).apply { tag = bean.name })
@@ -271,6 +298,8 @@ fun parseOutbound(json: JSONMap): AbstractBean? = when (json["type"].toString())
     TYPE_OPENVPN_CLIENT -> parseOpenVPNEndpoint(json)
 
     TYPE_IKEV2_CLIENT -> parseIKEv2Endpoint(json)
+
+    TYPE_SSTP_CLIENT -> parseSSTPEndpoint(json)
 
     TYPE_MASQUE_CLIENT -> parseMASQUEEndpoint(json)
 
@@ -392,6 +421,7 @@ fun parseBoxUot(field: Any?): Boolean {
 }
 
 fun parseBoxTLS(field: JSONMap): OutboundTLSOptions = OutboundTLSOptions().apply {
+    var legacyRecordFragment = false
     for (entry in field) {
         val value = entry.value ?: continue
 
@@ -412,9 +442,9 @@ fun parseBoxTLS(field: JSONMap): OutboundTLSOptions = OutboundTLSOptions().apply
             "client_certificate" -> client_certificate = listable<String>(value)
             "client_key" -> client_key = listable<String>(value)
 
-            "fragment" -> fragment = value.toString().toBoolean()
+            "fragment" -> fragment = parseTlsFragmentOption(value)
             "fragment_fallback_delay" -> fragment_fallback_delay = value.toString()
-            "record_fragment" -> record_fragment = value.toString().toBoolean()
+            "record_fragment" -> legacyRecordFragment = value.toString().toBoolean()
 
             "spoof" -> spoof = value.toString()
             "spoof_method" -> spoof_method = value.toString()
@@ -445,5 +475,8 @@ fun parseBoxTLS(field: JSONMap): OutboundTLSOptions = OutboundTLSOptions().apply
                 }
             }
         }
+    }
+    if (fragment.isNullOrBlank() && legacyRecordFragment) {
+        fragment = SingBoxConstants.TLS_FRAGMENT_RECORD
     }
 }
