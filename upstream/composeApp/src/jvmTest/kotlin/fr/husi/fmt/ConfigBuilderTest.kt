@@ -28,10 +28,14 @@ import fr.husi.fmt.openvpn.OpenVPNBean
 import fr.husi.fmt.plugin.CustomPluginBean
 import fr.husi.fmt.shadowquic.ShadowQUICBean
 import fr.husi.fmt.shadowquic.buildShadowQUICConfig
+import fr.husi.fmt.singbox.OutboundRefParameters
+import fr.husi.fmt.singbox.SingBoxConstants
 import fr.husi.fmt.socks.SOCKSBean
 import fr.husi.fmt.sstp.SSTPBean
 import fr.husi.fmt.tailscale.TailcatBean
 import fr.husi.fmt.tailscale.TailscaleBean
+import fr.husi.fmt.wireguard.WireGuardBean
+import fr.husi.fmt.wireguard.WireGuardPeer
 import fr.husi.ktx.applyDefaultValues
 import fr.husi.ktx.invariantPathString
 import fr.husi.platform.PlatformInfo
@@ -41,14 +45,6 @@ import io.github.vinceglb.filekit.PlatformFile
 import io.github.vinceglb.filekit.absolutePath
 import io.github.vinceglb.filekit.resolve
 import io.github.vinceglb.filekit.writeString
-import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -58,8 +54,24 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class ConfigBuilderTest : HusiKoinTest() {
+
+    private val JsonElement.listableItems: List<JsonElement>
+        get() = if (this is JsonArray) this else listOf(this)
+
+    private val JsonElement.resolverServer: String?
+        get() = if (this is JsonObject) get("server")?.jsonPrimitive?.content else jsonPrimitive.content
 
     override suspend fun postStartKoin() {
         DataStore.configurationStore.reset()
@@ -141,7 +153,7 @@ class ConfigBuilderTest : HusiKoinTest() {
     }
 
     @Test
-    fun `buildConfig should send Tailcat HTTP client through the chain detour`() = runBlocking {
+    fun `static Tailcat servers use the chain detour without a map HTTP client`() = runBlocking {
         val group = ProxyGroup(name = "group").applyDefaultValues()
         group.id = SagerDatabase.groupDao.createGroup(group)
 
@@ -157,6 +169,7 @@ class ConfigBuilderTest : HusiKoinTest() {
                 name = "tailcat"
                 serverPublicKey = "nodekey:server"
                 serverDiscoKey = "discokey:server"
+                derpServers = "relay.example.com"
             }.applyDefaultValues(),
         )
         tailcat.id = SagerDatabase.proxyDao.addProxy(tailcat)
@@ -167,13 +180,11 @@ class ConfigBuilderTest : HusiKoinTest() {
             proxies = listOf(local.id, tailcat.id),
         )
 
-        val outbound = assertNotNull(parseOutbounds(buildConfig(chain))["tailcat"])
-
-        assertEquals("local", outbound["detour"]?.jsonPrimitive?.content)
-        assertEquals(
-            "local",
-            outbound["http_client"]?.jsonObject?.get("detour")?.jsonPrimitive?.content,
-        )
+        val outbound = parseOutbounds(buildConfig(chain)).getValue("tailcat")
+        assertEquals("local", outbound.getValue("detour").jsonPrimitive.content)
+        assertEquals("relay.example.com", outbound.getValue("derp_servers").jsonPrimitive.content)
+        assertNotNull(outbound["domain_resolver"])
+        assertNull(outbound["http_client"])
     }
 
     @Test
@@ -218,13 +229,13 @@ class ConfigBuilderTest : HusiKoinTest() {
         val mdnsServer = dnsServers[TAG_DNS_MDNS]
         assertNotNull(mdnsServer)
         val mdnsRule = dnsRules.first {
-            it["preferred_by"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf(TAG_DNS_MDNS)
+            it["preferred_by"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf(TAG_DNS_MDNS)
         }
 
         assertEquals(SingBoxConstants.DNS_TYPE_MDNS, mdnsServer["type"]?.jsonPrimitive?.content)
         assertEquals(
             listOf("wlan0", "eth0", "ap0"),
-            mdnsServer["interface"]!!.jsonArray.map { it.jsonPrimitive.content },
+            mdnsServer["interface"]!!.listableItems.map { it.jsonPrimitive.content },
         )
         assertEquals(TAG_DNS_MDNS, mdnsRule["server"]?.jsonPrimitive?.content)
     }
@@ -338,7 +349,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
             suspend fun advertisedRoutes(): List<String>? = parseEndpoints(buildConfig(proxy))["tailscale"]!!
                 .get("advertise_routes")
-                ?.jsonArray
+                ?.listableItems
                 ?.map { it.jsonPrimitive.content }
 
             assertEquals(listOf("10.0.0.0/8"), advertisedRoutes())
@@ -520,7 +531,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         val result = buildConfig(main)
         val routeRules = parseRouteRules(result)
         fun ruleFor(domain: String) = routeRules.first {
-            it["domain"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf(domain)
+            it["domain"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf(domain)
         }
 
         assertEquals(2, result.metadata.tagToID.values.count { it == target.id })
@@ -1687,7 +1698,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         val mappingRule = parseRouteRules(result).single {
             it["outbound"]?.jsonPrimitive?.content == "member-exit" && it["inbound"] != null
         }
-        val mappingTag = mappingRule["inbound"]!!.jsonArray.single().jsonPrimitive.content
+        val mappingTag = mappingRule["inbound"]!!.listableItems.single().jsonPrimitive.content
 
         assertEquals("set", result.metadata.mainTag)
         assertEquals(
@@ -1698,7 +1709,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertTrue(
             parseRouteRules(result).none {
                 it["outbound"]?.jsonPrimitive?.content == TAG_DIRECT &&
-                    it["inbound"]?.jsonArray?.any { tag -> tag.jsonPrimitive.content == mappingTag } == true
+                    it["inbound"]?.listableItems?.any { tag -> tag.jsonPrimitive.content == mappingTag } == true
             },
         )
         assertEquals("tail", outbounds["member-exit"]!!["detour"]?.jsonPrimitive?.content)
@@ -1968,7 +1979,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals(TAG_DNS_DIRECT, responseRule["server"]?.jsonPrimitive?.content)
         assertEquals(
             listOf("geoip-cn"),
-            responseRule["rule_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+            responseRule["rule_set"]!!.listableItems.map { it.jsonPrimitive.content },
         )
     }
 
@@ -2008,7 +2019,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals(null, responseRule["server"])
         assertEquals(
             listOf("geoip-cn"),
-            responseRule["rule_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+            responseRule["rule_set"]!!.listableItems.map { it.jsonPrimitive.content },
         )
     }
 
@@ -2044,7 +2055,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val routeRule = dnsRules.firstOrNull {
             it["server"]?.jsonPrimitive?.content == TAG_DNS_DIRECT &&
-                it["rule_set"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf("geosite-cn")
+                it["rule_set"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf("geosite-cn")
         }
         assertNotNull(routeRule)
         assertEquals(null, routeRule["match_response"])
@@ -2085,7 +2096,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals(TAG_DNS_DIRECT, responseRule["server"]?.jsonPrimitive?.content)
         assertEquals(
             listOf("custom-ip-set"),
-            responseRule["rule_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+            responseRule["rule_set"]!!.listableItems.map { it.jsonPrimitive.content },
         )
     }
 
@@ -2121,7 +2132,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val routeRule = dnsRules.firstOrNull {
             it["server"]?.jsonPrimitive?.content == TAG_DNS_DIRECT &&
-                it["rule_set"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf("custom-domain-set")
+                it["rule_set"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf("custom-domain-set")
         }
         assertNotNull(routeRule)
         assertEquals(null, routeRule["match_response"])
@@ -2161,10 +2172,10 @@ class ConfigBuilderTest : HusiKoinTest() {
             it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_RESOLVE
         }
         val routeOnlyRule = resolveRules.first {
-            it["domain"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf("route-only.example")
+            it["domain"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf("route-only.example")
         }
         val defaultRule = resolveRules.first {
-            it["domain"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf("default-resolve.example")
+            it["domain"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf("default-resolve.example")
         }
 
         assertEquals(true, routeOnlyRule["route_only"]?.jsonPrimitive?.content?.toBooleanStrict())
@@ -2199,7 +2210,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals("main", bypassRule["outbound"]?.jsonPrimitive?.content)
         assertEquals(
             listOf("bypass.example"),
-            bypassRule["domain"]!!.jsonArray.map { it.jsonPrimitive.content },
+            bypassRule["domain"]!!.listableItems.map { it.jsonPrimitive.content },
         )
         assertEquals(
             -1,
@@ -2248,7 +2259,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val routeRules = parseRouteRules(buildConfig(proxy))
         fun ruleFor(domain: String) = routeRules.first {
-            it["domain"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf(domain)
+            it["domain"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf(domain)
         }
 
         assertEquals(
@@ -2324,7 +2335,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             val evaluateRule = dnsRules[evaluateIndex]
             assertEquals(
                 listOf("custom-domain-set"),
-                evaluateRule["rule_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+                evaluateRule["rule_set"]!!.listableItems.map { it.jsonPrimitive.content },
             )
             assertEquals(null, evaluateRule["match_response"])
 
@@ -2332,7 +2343,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertEquals("true", responseRule["match_response"]?.jsonPrimitive?.content)
             assertEquals(
                 listOf("custom-domain-set", "custom-ip-set"),
-                responseRule["rule_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+                responseRule["rule_set"]!!.listableItems.map { it.jsonPrimitive.content },
             )
         }
 
@@ -2457,14 +2468,14 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertNotNull(dnsServers[direct1])
 
         val forceStart = dnsRules.indexOfFirst { rule ->
-            rule["domain"]?.jsonArray?.any { it.jsonPrimitive.content == "proxy.example.com" } == true
+            rule["domain"]?.listableItems?.any { it.jsonPrimitive.content == "proxy.example.com" } == true
         }
         assertTrue(forceStart >= 0)
         val forceBlock = dnsRules.subList(forceStart, forceStart + 4)
         assertRaceBlock(forceBlock, listOf(TAG_DNS_DIRECT, direct1))
         forceBlock.take(2).forEach { rule ->
             assertTrue(
-                rule["domain"]!!.jsonArray.map { it.jsonPrimitive.content }
+                rule["domain"]!!.listableItems.map { it.jsonPrimitive.content }
                     .contains("proxy.example.com"),
             )
         }
@@ -2516,7 +2527,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
             val dnsRules = parseDnsRules(buildConfig(proxy))
             val start = dnsRules.indexOfFirst { rule ->
-                rule["domain"]?.jsonArray?.map { it.jsonPrimitive.content } == listOf("example.com")
+                rule["domain"]?.listableItems?.map { it.jsonPrimitive.content } == listOf("example.com")
             }
             assertTrue(start >= 0)
             val block = dnsRules.subList(start, start + 4)
@@ -2524,11 +2535,11 @@ class ConfigBuilderTest : HusiKoinTest() {
             block.take(2).forEach { rule ->
                 assertEquals(
                     listOf("example.com"),
-                    rule["domain"]!!.jsonArray.map { it.jsonPrimitive.content },
+                    rule["domain"]!!.listableItems.map { it.jsonPrimitive.content },
                 )
                 assertEquals(
                     listOf("example.org"),
-                    rule["domain_suffix"]!!.jsonArray.map { it.jsonPrimitive.content },
+                    rule["domain_suffix"]!!.listableItems.map { it.jsonPrimitive.content },
                 )
             }
             block.takeLast(2).forEach { rule ->
@@ -2565,7 +2576,7 @@ class ConfigBuilderTest : HusiKoinTest() {
 
             val dnsRules = parseDnsRules(buildConfig(proxy))
             val rule = dnsRules.first {
-                it["domain"]?.jsonArray?.map { item -> item.jsonPrimitive.content } ==
+                it["domain"]?.listableItems?.map { item -> item.jsonPrimitive.content } ==
                     listOf("example.com")
             }
             assertEquals(TAG_DNS_FAKE, rule["server"]?.jsonPrimitive?.content)
@@ -2593,7 +2604,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             )
 
             suspend fun svcbRule() = parseDnsRules(buildConfig(proxy)).firstOrNull {
-                it["query_type"]?.jsonArray?.map { item -> item.jsonPrimitive.content } ==
+                it["query_type"]?.listableItems?.map { item -> item.jsonPrimitive.content } ==
                     listOf("HTTPS", "SVCB")
             }
 
@@ -2651,7 +2662,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertEquals(null, responseRule["race"])
             assertEquals(
                 listOf("geoip-cn"),
-                responseRule["rule_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+                responseRule["rule_set"]!!.listableItems.map { it.jsonPrimitive.content },
             )
         }
 
@@ -2917,7 +2928,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals(null, server["detour"])
         assertEquals(
             TAG_DNS_LOCAL,
-            server["domain_resolver"]?.jsonObject?.get("server")?.jsonPrimitive?.content,
+            server["domain_resolver"]?.resolverServer,
         )
         assertEquals(
             TAG_DNS_OUTBOUND,
@@ -2992,12 +3003,11 @@ class ConfigBuilderTest : HusiKoinTest() {
     }
 
     private fun domainResolverServerOf(result: ConfigBuildResult, outboundTag: String) =
-        assertNotNull(parseOutbounds(result)[outboundTag])["domain_resolver"]
-            ?.jsonObject?.get("server")?.jsonPrimitive?.content
+        assertNotNull(parseOutbounds(result)[outboundTag])["domain_resolver"]?.resolverServer
 
     private fun serverDomainRule(result: ConfigBuildResult, domain: String) =
         parseDnsRules(result).first { rule ->
-            rule["domain"]?.jsonArray?.any { it.jsonPrimitive.content == domain } == true
+            rule["domain"]?.listableItems?.any { it.jsonPrimitive.content == domain } == true
         }
 
     @Test
@@ -3030,7 +3040,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertEquals("$LOCALHOST4:$mappingPort", outbound["addr"]?.jsonPrimitive?.content)
         assertEquals("server.example.com", outbound["server-name"]?.jsonPrimitive?.content)
         val override = parseRouteRules(result).single {
-            it["inbound"]?.jsonArray?.singleOrNull()?.jsonPrimitive?.content == mapping["tag"]!!.jsonPrimitive.content &&
+            it["inbound"]?.listableItems?.singleOrNull()?.jsonPrimitive?.content == mapping["tag"]!!.jsonPrimitive.content &&
                 it["override_address"] != null
         }
         assertEquals("server.example.com", override["override_address"]?.jsonPrimitive?.content)
@@ -3066,7 +3076,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         assertNotNull(serverDomainRule(result, "extra-one.example.com"))
         assertNotNull(serverDomainRule(result, "extra-two.example.com"))
         val allDomains = parseDnsRules(result)
-            .flatMap { it["domain"]?.jsonArray.orEmpty() }
+            .flatMap { it["domain"]?.listableItems.orEmpty() }
             .map { it.jsonPrimitive.content }
         assertFalse("eth0" in allDomains)
         assertFalse("2606:4700:4700::1111" in allDomains)
@@ -3248,7 +3258,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertEquals(TAG_DIRECT, bypass["outbound"]?.jsonPrimitive?.content)
             assertEquals(
                 listOf(executable.canonicalPath),
-                bypass["process_path"]!!.jsonArray.map { it.jsonPrimitive.content },
+                bypass["process_path"]!!.listableItems.map { it.jsonPrimitive.content },
             )
 
             fun assertMapped(result: ConfigBuildResult) {
@@ -3348,7 +3358,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             assertTrue(
                 parseRouteRules(result).any { rule ->
                     rule["outbound"]?.jsonPrimitive?.content == TAG_DIRECT &&
-                        rule["inbound"]?.jsonArray?.map { it.jsonPrimitive.content } == listOf(mappingTag)
+                        rule["inbound"]?.listableItems?.map { it.jsonPrimitive.content } == listOf(mappingTag)
                 },
             )
         }
@@ -3605,7 +3615,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             .map { it.jsonObject }
 
         fun urlOf(tag: String) = ruleSets.first { ruleSet ->
-            ruleSet["tag"]!!.jsonArray.any { it.jsonPrimitive.content == tag }
+            ruleSet["tag"]!!.listableItems.any { it.jsonPrimitive.content == tag }
         }["url"]!!.jsonPrimitive.content
 
         assertEquals("https://example.com/rules/{tag}.srs", urlOf("my-list"))
@@ -3722,6 +3732,290 @@ class ConfigBuilderTest : HusiKoinTest() {
         }
     }
 
+    @Test
+    fun `buildConfig should emit parameterized outbound reference for route rules`() = runBlocking {
+        val group = ProxyGroup(name = "group").applyDefaultValues()
+        group.id = SagerDatabase.groupDao.createGroup(group)
+        val main = createSocksProxy(group.id, 1, "main", "127.0.0.1", 1080)
+        val wg = createWireGuardProxy(group.id, 2, "wg", listOf("p0", "jp"))
+        val ts = createTailscaleProxy(group.id, 3, "ts")
+        val socks = createSocksProxy(group.id, 4, "plain", "1.1.1.1", 1081)
+
+        SagerDatabase.rulesDao.createRule(
+            RuleEntity(
+                name = "wg-peer-rule",
+                enabled = true,
+                domains = "full:jp.example",
+                outbound = wg.id,
+                outboundParameters = OutboundRefParameters(peer = "jp").toJsonString(),
+            ),
+        )
+        SagerDatabase.rulesDao.createRule(
+            RuleEntity(
+                name = "ts-exit-rule",
+                enabled = true,
+                domains = "full:us.example",
+                outbound = ts.id,
+                outboundParameters = OutboundRefParameters(exitNode = "us-exit").toJsonString(),
+            ),
+        )
+        SagerDatabase.rulesDao.createRule(
+            RuleEntity(
+                name = "stale-params-rule",
+                enabled = true,
+                domains = "full:plain.example",
+                outbound = socks.id,
+                outboundParameters = OutboundRefParameters(peer = "stale").toJsonString(),
+            ),
+        )
+
+        val result = buildConfig(main)
+        val rules = parseRouteRules(result)
+        fun ruleFor(domain: String) = rules.single {
+            it["domain"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf(domain)
+        }
+
+        val wgOutbound = ruleFor("jp.example")["outbound"]!!.jsonObject
+        assertEquals("wg", wgOutbound["tag"]?.jsonPrimitive?.content)
+        assertEquals("jp", wgOutbound["peer"]?.jsonPrimitive?.content)
+
+        val tsOutbound = ruleFor("us.example")["outbound"]!!.jsonObject
+        assertEquals("ts", tsOutbound["tag"]?.jsonPrimitive?.content)
+        assertEquals("us-exit", tsOutbound["exit_node"]?.jsonPrimitive?.content)
+
+        assertEquals("plain", ruleFor("plain.example")["outbound"]?.jsonPrimitive?.content)
+
+        assertEquals(wg.id, result.metadata.tagToID["wg[peer=jp]"])
+        assertEquals(ts.id, result.metadata.tagToID["ts[exit_node=us-exit]"])
+        assertEquals(setOf(wg.id), result.metadata.trafficGraph["wg[peer=jp]"]?.profileIDs)
+        assertEquals(setOf(ts.id), result.metadata.trafficGraph["ts[exit_node=us-exit]"]?.profileIDs)
+    }
+
+    @Test
+    fun `buildConfig should emit single endpoint and parameterized members in proxy set`() =
+        runBlocking {
+            val group = ProxyGroup(name = "group").applyDefaultValues()
+            group.id = SagerDatabase.groupDao.createGroup(group)
+            val wg = createWireGuardProxy(group.id, 1, "wg", listOf("p0", "jp", "sg"))
+            val ts = createTailscaleProxy(group.id, 2, "ts")
+
+            val innerSet = ProxyEntity(groupId = group.id, userOrder = 3).putBean(
+                ProxySetBean().apply {
+                    name = "inner"
+                    providers = listOf(
+                        ProxySetBean.Provider.Single(wg.id, OutboundRefParameters(peer = "sg")),
+                    )
+                }.applyDefaultValues(),
+            )
+            innerSet.id = SagerDatabase.proxyDao.addProxy(innerSet)
+
+            val selector = ProxyEntity(groupId = group.id, userOrder = 4).putBean(
+                ProxySetBean().apply {
+                    name = "set"
+                    management = ProxySetBean.MANAGEMENT_SELECTOR
+                    providers = listOf(
+                        ProxySetBean.Provider.Single(wg.id),
+                        ProxySetBean.Provider.Single(wg.id, OutboundRefParameters(peer = "p0")),
+                        ProxySetBean.Provider.Single(wg.id, OutboundRefParameters(peer = "jp")),
+                        ProxySetBean.Provider.Members(innerSet.id),
+                        ProxySetBean.Provider.Single(ts.id, OutboundRefParameters(exitNode = "us")),
+                    )
+                }.applyDefaultValues(),
+            )
+            selector.id = SagerDatabase.proxyDao.addProxy(selector)
+
+            val result = buildConfig(selector, forTest = true)
+            val root = Json.parseToJsonElement(result.configJson).jsonObject
+            val endpoints = root["endpoints"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(1, endpoints.count { it["tag"]?.jsonPrimitive?.content == "wg" })
+            assertEquals(1, endpoints.count { it["tag"]?.jsonPrimitive?.content == "ts" })
+
+            val setOutbounds = parseOutbounds(result)["set"]!!["outbounds"]!!.jsonArray
+            assertEquals(4, setOutbounds.size)
+            assertEquals("wg", setOutbounds[0].jsonPrimitive.content)
+            assertEquals("wg", setOutbounds[1].jsonObject["tag"]?.jsonPrimitive?.content)
+            assertEquals("jp", setOutbounds[1].jsonObject["peer"]?.jsonPrimitive?.content)
+            assertEquals("wg", setOutbounds[2].jsonObject["tag"]?.jsonPrimitive?.content)
+            assertEquals("sg", setOutbounds[2].jsonObject["peer"]?.jsonPrimitive?.content)
+            assertEquals("ts", setOutbounds[3].jsonObject["tag"]?.jsonPrimitive?.content)
+            assertEquals("us", setOutbounds[3].jsonObject["exit_node"]?.jsonPrimitive?.content)
+
+            assertEquals(
+                listOf("wg", "wg[peer=jp]", "wg[peer=sg]", "ts[exit_node=us]"),
+                result.metadata.trafficGraph["set"]?.memberTags,
+            )
+            assertEquals(setOf(wg.id), result.metadata.trafficGraph["wg[peer=jp]"]?.profileIDs)
+            assertEquals(setOf(ts.id), result.metadata.trafficGraph["ts[exit_node=us]"]?.profileIDs)
+        }
+
+    @Test
+    fun `buildConfig should emit parameterized chain detours and propagate root reference`() =
+        runBlocking {
+            DataStore.serviceMode.set(Key.MODE_PROXY)
+            val group = ProxyGroup(name = "group").applyDefaultValues()
+            group.id = SagerDatabase.groupDao.createGroup(group)
+            val wg = createWireGuardProxy(group.id, 1, "wg", listOf("p0", "jp"))
+            val tailcat = ProxyEntity(groupId = group.id, userOrder = 2).putBean(
+                TailcatBean().apply {
+                    name = "tailcat"
+                    serverPublicKey = testKey(4)
+                    serverDiscoKey = testKey(5)
+                    derpRegion = 1
+                }.applyDefaultValues(),
+            )
+            tailcat.id = SagerDatabase.proxyDao.addProxy(tailcat)
+
+            val local = createSocksProxy(group.id, 5, "local", "127.0.0.1", 1080)
+            val detourChain = createChain(
+                group.id, 3, "detour-chain", listOf(wg.id, local.id),
+                listOf(OutboundRefParameters(peer = "jp"), OutboundRefParameters.EMPTY),
+            )
+            val detourResult = buildConfig(detourChain)
+            val detour = parseOutbounds(detourResult).getValue("local").getValue("detour").jsonObject
+            assertEquals("wg", detour["tag"]?.jsonPrimitive?.content)
+            assertEquals("jp", detour["peer"]?.jsonPrimitive?.content)
+            assertEquals("wg[peer=jp]", detourResult.metadata.trafficGraph["local"]?.detour)
+            assertEquals(
+                setOf(detourChain.id, wg.id),
+                detourResult.metadata.trafficGraph["wg[peer=jp]"]?.profileIDs,
+            )
+
+            // 1-hop chain with parameterized landing hop propagates into route.final and DNS detour.
+            val singleHopChain = createChain(
+                groupId = group.id,
+                order = 4,
+                name = "single-hop",
+                proxies = listOf(wg.id),
+                hopParameters = listOf(OutboundRefParameters(peer = "jp")),
+            )
+            val singleHopResult = buildConfig(singleHopChain)
+            val finalObj = parseRouteOptions(singleHopResult)["final"]!!.jsonObject
+            assertEquals("wg", finalObj["tag"]?.jsonPrimitive?.content)
+            assertEquals("jp", finalObj["peer"]?.jsonPrimitive?.content)
+            assertEquals("wg[peer=jp]", singleHopResult.metadata.mainTag)
+            val remoteDnsDetour = parseDnsServers(singleHopResult)[TAG_DNS_REMOTE]!!["detour"]!!.jsonObject
+            assertEquals("wg", remoteDnsDetour["tag"]?.jsonPrimitive?.content)
+            assertEquals("jp", remoteDnsDetour["peer"]?.jsonPrimitive?.content)
+
+            val ts = createTailscaleProxy(group.id, 6, "ts")
+            val tsFirst = createChain(
+                group.id, 7, "ts-first", listOf(ts.id, local.id),
+                listOf(OutboundRefParameters(exitNode = "us-exit"), OutboundRefParameters.EMPTY),
+            )
+            val result = buildConfig(tsFirst)
+            val ref = parseOutbounds(result).getValue("local").getValue("detour").jsonObject
+            assertEquals("ts", ref["tag"]?.jsonPrimitive?.content)
+            assertEquals("us-exit", ref["exit_node"]?.jsonPrimitive?.content)
+            assertNull(parseEndpoints(result).getValue("ts")["detour"])
+
+            val catFirst = createChain(group.id, 8, "cat-first", listOf(tailcat.id, local.id))
+            val catResult = buildConfig(catFirst)
+            assertNull(parseOutbounds(catResult).getValue("tailcat")["detour"])
+            assertEquals("tailcat", parseOutbounds(catResult)["local"]!!["detour"]?.jsonPrimitive?.content)
+
+            val set = createProxySet(group.id, 9, "nested", listOf(tsFirst.id, catFirst.id))
+            for (id in listOf(tailcat.id, catFirst.id)) {
+                val chain = createChain(
+                    group.id, 10, "via-wg", listOf(wg.id, id),
+                    listOf(OutboundRefParameters(peer = "jp"), OutboundRefParameters.EMPTY),
+                )
+                val cat = parseOutbounds(buildConfig(chain)).getValue("tailcat")
+                assertEquals(detour, cat["detour"])
+                assertEquals(detour, cat.getValue("http_client").jsonObject["detour"])
+                assertNotNull(cat["domain_resolver"])
+            }
+            for (id in listOf(ts.id, tsFirst.id, set.id)) {
+                val invalid = createChain(group.id, 10, "invalid", listOf(wg.id, id))
+                val error = assertFailsWith<IllegalStateException> { buildConfig(invalid) }
+                assertTrue("first hop" in error.message.orEmpty(), error.message)
+            }
+        }
+
+    @Test
+    fun `buildConfig rejects missing WireGuard peers in chains sets and rules`() = runBlocking {
+        val group = ProxyGroup(name = "group").applyDefaultValues()
+        group.id = SagerDatabase.groupDao.createGroup(group)
+        val wg = createWireGuardProxy(group.id, 1, "vpn", listOf("p0", "renamed"))
+        val missing = OutboundRefParameters(peer = "jp")
+        val chain = createChain(group.id, 2, "my-chain", listOf(wg.id), listOf(missing))
+        val set = ProxyEntity(groupId = group.id, userOrder = 3).putBean(
+            ProxySetBean().apply {
+                name = "my-set"
+                providers = listOf(ProxySetBean.Provider.Single(wg.id, missing))
+            }.applyDefaultValues(),
+        )
+        set.id = SagerDatabase.proxyDao.addProxy(set)
+
+        suspend fun assertInvalid(profile: ProxyEntity, source: String) {
+            val error = assertFailsWith<IllegalStateException> { buildConfig(profile) }
+            for (part in listOf("vpn", "jp", source)) {
+                assertTrue(part in error.message.orEmpty(), error.message)
+            }
+        }
+        assertInvalid(chain, "my-chain")
+        assertInvalid(set, "my-set")
+        SagerDatabase.rulesDao.createRule(
+            RuleEntity(
+                name = "my-rule",
+                enabled = true,
+                domains = "full:jp.example",
+                outbound = wg.id,
+                outboundParameters = missing.toJsonString(),
+            ),
+        )
+        assertInvalid(wg, "my-rule")
+    }
+
+    @Test
+    fun `buildConfig reserves derived tags regardless of member order and rule targets`() =
+        runBlocking {
+            val group = ProxyGroup(name = "group").applyDefaultValues()
+            group.id = SagerDatabase.groupDao.createGroup(group)
+            val wg = createWireGuardProxy(group.id, 1, "wg", listOf("p0", "jp"))
+            val other = createSocksProxy(group.id, 2, "wg[peer=jp]", "127.0.0.1", 1080)
+            val ts = createTailscaleProxy(group.id, 3, "ts")
+            val plain = createSocksProxy(group.id, 4, "ts[exit_node=us]", "127.0.0.1", 1081)
+            val jp = OutboundRefParameters(peer = "jp")
+            val members = listOf(
+                ProxySetBean.Provider.Single(wg.id, jp),
+                ProxySetBean.Provider.Single(other.id),
+                ProxySetBean.Provider.Single(ts.id, OutboundRefParameters(exitNode = "us")),
+                ProxySetBean.Provider.Single(plain.id),
+            )
+            for (order in listOf(members, members.reversed())) {
+                val set = ProxyEntity(groupId = group.id, userOrder = 5).putBean(
+                    ProxySetBean().apply {
+                        name = "set"
+                        providers = order
+                    }.applyDefaultValues(),
+                )
+                set.id = SagerDatabase.proxyDao.addProxy(set)
+                val result = buildConfig(set, forTest = true)
+                val tags = result.metadata.trafficGraph.getValue("set").memberTags
+                assertEquals(order.map { it.id }, tags.map { result.metadata.tagToID[it] })
+                for ([index, member] in order.withIndex()) {
+                    assertEquals(setOf(member.id), result.metadata.trafficGraph[tags[index]]?.profileIDs)
+                }
+            }
+            SagerDatabase.rulesDao.createRule(
+                RuleEntity(
+                    name = "jp",
+                    enabled = true,
+                    domains = "full:jp.example",
+                    outbound = wg.id,
+                    outboundParameters = jp.toJsonString(),
+                ),
+            )
+            val result = buildConfig(other)
+            val rule = parseRouteRules(result).single { it["outbound"] is JsonObject }
+            val base = rule.getValue("outbound").jsonObject.getValue("tag").jsonPrimitive.content
+            assertEquals(other.id, result.metadata.tagToID["wg[peer=jp]"])
+            assertEquals(wg.id, result.metadata.tagToID["$base[peer=jp]"])
+        }
+
+    private fun testKey(value: Int): String =
+        java.util.Base64.getEncoder().encodeToString(ByteArray(32) { value.toByte() })
+
     private fun parseRouteOptions(result: ConfigBuildResult) =
         Json.parseToJsonElement(result.configJson).jsonObject["route"]!!.jsonObject
 
@@ -3742,7 +4036,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         val dnsTag = "dns-$tag"
         val server = assertNotNull(parseDnsServers(result)[dnsTag])
         val rule = parseDnsRules(result).first {
-            it["preferred_by"]?.jsonArray?.map { item -> item.jsonPrimitive.content } == listOf(
+            it["preferred_by"]?.listableItems?.map { item -> item.jsonPrimitive.content } == listOf(
                 dnsTag,
             )
         }
@@ -3781,15 +4075,57 @@ class ConfigBuilderTest : HusiKoinTest() {
         order: Long,
         name: String,
         proxies: List<Long>,
+        hopParameters: List<OutboundRefParameters> = emptyList(),
     ): ProxyEntity {
         val chain = ProxyEntity(groupId = groupId, userOrder = order).putBean(
             ChainBean().apply {
                 this.name = name
                 this.proxies = proxies
+                this.hopParameters = hopParameters
             }.applyDefaultValues(),
         )
         chain.id = SagerDatabase.proxyDao.addProxy(chain)
         return chain
+    }
+
+    private suspend fun createWireGuardProxy(
+        groupId: Long,
+        order: Long,
+        name: String,
+        peerTags: List<String>,
+    ): ProxyEntity {
+        val proxy = ProxyEntity(groupId = groupId, userOrder = order).putBean(
+            WireGuardBean().apply {
+                this.name = name
+                localAddress = "10.0.0.2/32"
+                privateKey = testKey(1)
+                peers = peerTags.mapIndexed { index, peerTag ->
+                    WireGuardPeer(
+                        address = "198.51.100.${index + 1}",
+                        port = 51820,
+                        publicKey = testKey(index + 2),
+                        tag = peerTag,
+                    )
+                }.toMutableList()
+            }.applyDefaultValues(),
+        )
+        proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
+        return proxy
+    }
+
+    private suspend fun createTailscaleProxy(
+        groupId: Long,
+        order: Long,
+        name: String,
+    ): ProxyEntity {
+        val proxy = ProxyEntity(groupId = groupId, userOrder = order).putBean(
+            TailscaleBean().apply {
+                this.name = name
+                hostname = name
+            }.applyDefaultValues(),
+        )
+        proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
+        return proxy
     }
 
     private suspend fun createProxySet(

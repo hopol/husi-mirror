@@ -116,6 +116,9 @@
     <string name="profile_empty">Please select a profile</string>
     <string name="clipboard_empty">Clipboard is empty</string>
     <string name="add_profile">Add Profile</string>
+    <string name="profile_category_proxy">Proxy Protocols</string>
+    <string name="profile_category_organization">Organization</string>
+    <string name="profile_category_custom">Custom</string>
     <string name="add_group">Add Group</string>
     <string name="add_proxy_set_members">Add Proxy Set Members</string>
     <string name="add_source">Add Source</string>
@@ -167,6 +170,7 @@
     <string name="action_balancer" translatable="false">Balancer</string>
     <string name="proxy_chain">Proxy Chain</string>
     <string name="custom_config">Custom Config</string>
+    <string name="chain_first_hop_only">Tailscale can only be the first hop.</string>
     <string name="chain_settings">Chain Settings</string>
     <string name="circular_reference">Circular reference</string>
     <string name="circular_reference_sum">The route cannot contain itself.</string>
@@ -180,7 +184,6 @@
         <item quantity="one">Are you sure you want to remove this profile?</item>
         <item quantity="other">Are you sure you want to remove these %1$d profiles?</item>
     </plurals>
-    <string name="add_profile_methods_manual_settings">Manual Settings</string>
     <plurals name="removed">
         <item quantity="one">Removed</item>
         <item quantity="other">%1$d items removed</item>
@@ -635,4 +638,9 @@
     <string name="sstp_auth_methods">Authentication Methods</string>
     <string name="sstp_mppe" translatable="false">MPPE</string>
     <string name="sstp_eap_identity">EAP Identity</string>
+    <string name="wireguard_peer_tag">Peer Tag</string>
+    <string name="wireguard_peer">Peer</string>
+    <string name="wireguard_peer_in_use">Peer tag “%1$s” is still used by “%2$s”. Update that reference before renaming or deleting the tag.</string>
+    <string name="wireguard_duplicate_peer_tag">Duplicate peer tag: %1$s</string>
+    <string name="outbound_parameters">Outbound Parameters</string>
 </resources>

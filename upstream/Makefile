@@ -209,7 +209,7 @@ plugin:
 	BUILD_PLUGIN=$(PLUGIN) ./gradlew :plugin:$(PLUGIN):assembleFossRelease
 
 generate_options:
-	cd ./libcore/cmd/internal/boxoption && go run . -o ../../../../composeApp/src/jvmMain/kotlin/fr/husi/fmt/SingBoxOptions.kt
+	cd ./libcore/cmd/internal/boxoption && go run . -o ../../../../composeApp/src/jvmMain/kotlin/fr/husi/fmt/singbox/SingBoxOptions.kt
 
 patch_go1230:
 	curl $(GO_PATCH_1230) | sudo patch --verbose -p 1 -d $(GOROOT)
@@ -217,7 +217,7 @@ patch_go1230:
 patch_go1234:
 	curl $(GO_PATCH_1234) | sudo patch --verbose -p 1 -d $(GOROOT)
 
-.PHONY: web web_run web_zip test_web
+.PHONY: web web_run web_zip test_web npm_lock
 
 web:
 	BUILD_PLUGIN=none ./gradlew :composeApp:wasmJsBrowserDistribution
@@ -232,5 +232,8 @@ web_zip:
 test_web:
 	BUILD_PLUGIN=none ./gradlew :composeApp:wasmJsBrowserTest
 
+# Clear cached root package manifests so version-only KMP/Wasm dependency bumps
+# regenerate build/wasm/package.json instead of being skipped as UP-TO-DATE.
 npm_lock:
+	rm -f build/wasm/package.json build/wasm/package-lock.json
 	BUILD_PLUGIN=none ./gradlew :kotlinWasmUpgradePackageLock

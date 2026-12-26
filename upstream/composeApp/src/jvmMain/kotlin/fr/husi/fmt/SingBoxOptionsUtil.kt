@@ -1,26 +1,32 @@
 package fr.husi.fmt
 
 import fr.husi.database.AssetEntity
-import fr.husi.fmt.SingBoxOptions.DNSRule_Default
-import fr.husi.fmt.SingBoxOptions.DomainResolveOptions
-import fr.husi.fmt.SingBoxOptions.NewDNSServerOptions
-import fr.husi.fmt.SingBoxOptions.NewDNSServerOptions_LocalDNSServerOptions
-import fr.husi.fmt.SingBoxOptions.NewDNSServerOptions_RemoteDNSServerOptions
-import fr.husi.fmt.SingBoxOptions.NewDNSServerOptions_RemoteHTTPSDNSServerOptions
-import fr.husi.fmt.SingBoxOptions.NewDNSServerOptions_RemoteTLSDNSServerOptions
-import fr.husi.fmt.SingBoxOptions.OutboundTLSOptions
-import fr.husi.fmt.SingBoxOptions.RuleSet_Local
-import fr.husi.fmt.SingBoxOptions.RuleSet_Remote
-import fr.husi.fmt.SingBoxOptions.Rule_Default
+import fr.husi.fmt.singbox.MyOptions
+import fr.husi.fmt.singbox.MyRouteOptions
+import fr.husi.fmt.singbox.OutboundReference
+import fr.husi.fmt.singbox.SingBoxConstants
+import fr.husi.fmt.singbox.SingBoxOptions.DNSRule_Default
+import fr.husi.fmt.singbox.SingBoxOptions.DomainResolveOptions
+import fr.husi.fmt.singbox.SingBoxOptions.NewDNSServerOptions
+import fr.husi.fmt.singbox.SingBoxOptions.NewDNSServerOptions_LocalDNSServerOptions
+import fr.husi.fmt.singbox.SingBoxOptions.NewDNSServerOptions_RemoteDNSServerOptions
+import fr.husi.fmt.singbox.SingBoxOptions.NewDNSServerOptions_RemoteHTTPSDNSServerOptions
+import fr.husi.fmt.singbox.SingBoxOptions.NewDNSServerOptions_RemoteTLSDNSServerOptions
+import fr.husi.fmt.singbox.SingBoxOptions.OutboundTLSOptions
+import fr.husi.fmt.singbox.SingBoxOptions.RuleSet_Local
+import fr.husi.fmt.singbox.SingBoxOptions.RuleSet_Remote
+import fr.husi.fmt.singbox.SingBoxOptions.Rule_Default
+import fr.husi.fmt.singbox.listableOf
+import fr.husi.fmt.singbox.toListable
 import fr.husi.ktx.blankAsNull
 import io.github.xchacha20_poly1305.kpuri.Url
 
 fun DNSRule_Default.makeCommonRule(list: List<RuleItem>) {
-    domain = mutableListOf()
-    domain_suffix = mutableListOf()
-    domain_regex = mutableListOf()
-    domain_keyword = mutableListOf()
-    rule_set = mutableListOf()
+    domain = listableOf()
+    domain_suffix = listableOf()
+    domain_regex = listableOf()
+    domain_keyword = listableOf()
+    rule_set = listableOf()
 
     for (rule in list) {
         when (rule.content) {
@@ -60,8 +66,8 @@ fun DNSRule_Default.makeCommonRule(list: List<RuleItem>) {
 }
 
 fun DNSRule_Default.makeResponseRule(list: List<RuleItem>) {
-    ip_cidr = mutableListOf()
-    if (rule_set == null) rule_set = mutableListOf()
+    ip_cidr = listableOf()
+    if (rule_set == null) rule_set = listableOf()
 
     for (rule in list) {
         when (rule.content) {
@@ -119,14 +125,14 @@ fun DNSRule_Default.checkEmpty(): Boolean {
 
 fun Rule_Default.makeCommonRule(list: List<RuleItem>, isIP: Boolean) {
     if (isIP) {
-        ip_cidr = mutableListOf()
+        ip_cidr = listableOf()
     } else {
-        domain = mutableListOf()
-        domain_suffix = mutableListOf()
-        domain_regex = mutableListOf()
-        domain_keyword = mutableListOf()
+        domain = listableOf()
+        domain_suffix = listableOf()
+        domain_regex = listableOf()
+        domain_keyword = listableOf()
     }
-    if (rule_set == null) rule_set = mutableListOf()
+    if (rule_set == null) rule_set = listableOf()
 
     for (rule in list) {
         if (isIP) {
@@ -196,7 +202,7 @@ fun Rule_Default.checkEmpty(): Boolean {
 
     if (override_address?.isNotEmpty() == true) return false
     if (override_port != null && override_port!! > 0) return false
-    if (!tls_fragment.isNullOrBlank()) return false
+    if (!tls_fragment?.method.isNullOrBlank()) return false
 
     if (strategy != null) return false
     if (disable_cache == true) return false
@@ -252,11 +258,11 @@ fun parseRuleProcessRules(
 }
 
 fun Rule_Default.makeProcessRule(list: List<RuleItem>) {
-    process_name = mutableListOf()
-    process_path = mutableListOf()
-    process_path_regex = mutableListOf()
-    user = mutableListOf()
-    user_id = mutableListOf()
+    process_name = listableOf()
+    process_path = listableOf()
+    process_path_regex = listableOf()
+    user = listableOf()
+    user_id = listableOf()
 
     for (rule in list) {
         when (rule.type) {
@@ -281,11 +287,11 @@ fun Rule_Default.makeProcessRule(list: List<RuleItem>) {
 }
 
 fun DNSRule_Default.makeProcessRule(list: List<RuleItem>) {
-    process_name = mutableListOf()
-    process_path = mutableListOf()
-    process_path_regex = mutableListOf()
-    user = mutableListOf()
-    user_id = mutableListOf()
+    process_name = listableOf()
+    process_path = listableOf()
+    process_path_regex = listableOf()
+    user = listableOf()
+    user_id = listableOf()
 
     for (rule in list) {
         when (rule.type) {
@@ -379,7 +385,7 @@ private fun RuleSetSource.Local.buildLocalRuleSets(sorted: List<String>): List<R
 }
 
 private fun buildLocalRuleSet(tags: List<String>, dir: String) = RuleSet_Local().apply {
-    tag = tags.toMutableList()
+    tag = tags.toListable()
     type = SingBoxConstants.RULE_SET_TYPE_LOCAL
     format = SingBoxConstants.RULE_SET_FORMAT_BINARY
     path = "$dir/$RULE_SET_PLACEHOLDER_FILE"
@@ -428,7 +434,7 @@ private fun RuleSetSource.Remote.buildRemoteRuleSets(sorted: List<String>): List
 }
 
 private fun remoteRuleSet(tags: List<String>, url: String) = RuleSet_Remote().apply {
-    tag = tags.toMutableList()
+    tag = tags.toListable()
     type = SingBoxConstants.RULE_SET_TYPE_REMOTE
     format = SingBoxConstants.RULE_SET_FORMAT_BINARY
     this.url = url
@@ -458,12 +464,8 @@ private fun collectSet(set: MutableSet<String>, rules: List<*>?) {
             continue
         }
 
-        val ruleSet = rule["rule_set"] as? List<*>
-        if (ruleSet.isNullOrEmpty()) continue
-
-        for (name in ruleSet) {
-            val tag = (name as? String)?.takeIf { it.isNotBlank() } ?: continue
-            set.add(tag)
+        for (tag in listable<String>(rule["rule_set"]).orEmpty()) {
+            if (tag.isNotBlank()) set.add(tag)
         }
     }
 }
@@ -518,7 +520,7 @@ fun proxyDisplayName(type: String): String = when (type) {
  */
 fun buildDNSServer(
     link: String,
-    out: String?,
+    out: OutboundReference?,
     tag: String,
     domainResolver: DomainResolveOptions,
 ): NewDNSServerOptions {
@@ -532,7 +534,8 @@ fun buildDNSServer(
     } else {
         Url.parse(link)
     }
-    val resolver = domainResolver.takeIf { out.isNullOrBlank() }
+    val detourRef = out?.takeIf { it.tag.isNotBlank() }
+    val resolver = domainResolver.takeIf { detourRef == null }
 
     return when (val scheme = url.scheme.orEmpty()) {
         SingBoxConstants.DNS_TYPE_TLS -> NewDNSServerOptions_RemoteTLSDNSServerOptions().apply {
@@ -543,7 +546,7 @@ fun buildDNSServer(
             tls = OutboundTLSOptions().apply {
                 enabled = true
             }
-            detour = out
+            detour = detourRef
         }
 
         SingBoxConstants.DNS_TYPE_QUIC -> NewDNSServerOptions_RemoteTLSDNSServerOptions().apply {
@@ -554,7 +557,7 @@ fun buildDNSServer(
             tls = OutboundTLSOptions().apply {
                 enabled = true
             }
-            detour = out
+            detour = detourRef
         }
 
         "http3", SingBoxConstants.DNS_TYPE_HTTPS, SingBoxConstants.DNS_TYPE_H3 -> NewDNSServerOptions_RemoteHTTPSDNSServerOptions().apply {
@@ -570,7 +573,7 @@ fun buildDNSServer(
                 enabled = true
             }
             path = url.path
-            detour = out
+            detour = detourRef
         }
 
         SingBoxConstants.DNS_TYPE_TCP -> NewDNSServerOptions_RemoteDNSServerOptions()
@@ -579,7 +582,7 @@ fun buildDNSServer(
                 server = url.host.orEmpty()
                 server_port = url.port?.toIntOrNull()
                 domain_resolver = resolver
-                detour = out
+                detour = detourRef
             }
 
         // "", SingBoxConstants.DNS_TYPE_UDP ->
@@ -590,7 +593,7 @@ fun buildDNSServer(
             server = url.host.orEmpty()
             server_port = url.port?.toIntOrNull()
             domain_resolver = resolver
-            detour = out
+            detour = detourRef
         }
 
     }.also {
