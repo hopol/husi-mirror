@@ -6,9 +6,6 @@ import fr.husi.Key
 import fr.husi.PLUGIN_CA_FILE
 import fr.husi.ProtocolProvider
 import fr.husi.RuleProvider
-import fr.husi.bg.PluginConfig
-import fr.husi.bg.buildPluginSpecs
-import fr.husi.bg.initPlugins
 import fr.husi.database.AssetEntity
 import fr.husi.database.DataStore
 import fr.husi.database.PluginEntity
@@ -18,6 +15,9 @@ import fr.husi.database.ProxyGroup
 import fr.husi.database.RuleEntity
 import fr.husi.database.SagerDatabase
 import fr.husi.database.preference.reset
+import fr.husi.fmt.hysteria.HysteriaBean
+import fr.husi.fmt.naive.NaiveBean
+import fr.husi.proto.v1.StartServiceRequest
 import fr.husi.fmt.ikev2.IKEv2Bean
 import fr.husi.fmt.internal.ChainBean
 import fr.husi.fmt.internal.ProxySetBean
@@ -27,7 +27,6 @@ import fr.husi.fmt.openconnect.OpenConnectBean
 import fr.husi.fmt.openvpn.OpenVPNBean
 import fr.husi.fmt.plugin.CustomPluginBean
 import fr.husi.fmt.shadowquic.ShadowQUICBean
-import fr.husi.fmt.shadowquic.buildShadowQUICConfig
 import fr.husi.fmt.singbox.OutboundRefParameters
 import fr.husi.fmt.singbox.SingBoxConstants
 import fr.husi.fmt.socks.SOCKSBean
@@ -37,7 +36,6 @@ import fr.husi.fmt.tailscale.TailscaleBean
 import fr.husi.fmt.wireguard.WireGuardBean
 import fr.husi.fmt.wireguard.WireGuardPeer
 import fr.husi.ktx.applyDefaultValues
-import fr.husi.ktx.invariantPathString
 import fr.husi.platform.PlatformInfo
 import fr.husi.repository.resolveRepository
 import fr.husi.test.HusiKoinTest
@@ -67,6 +65,14 @@ import kotlinx.serialization.json.jsonPrimitive
 
 class ConfigBuilderTest : HusiKoinTest() {
 
+    private val executable = File(System.getProperty("java.home"), if (PlatformInfo.isWindows) "bin/java.exe" else "bin/java").absolutePath
+
+    private fun plugins(result: ConfigBuildResult) = parseOutbounds(result).values.filter {
+        it["type"]?.jsonPrimitive?.content == "plugin"
+    }
+
+    private fun plugin(result: ConfigBuildResult) = plugins(result).single()
+
     private val JsonElement.listableItems: List<JsonElement>
         get() = if (this is JsonArray) this else listOf(this)
 
@@ -80,6 +86,9 @@ class ConfigBuilderTest : HusiKoinTest() {
         SagerDatabase.rulesDao.reset()
         SagerDatabase.assetDao.reset()
         SagerDatabase.pluginDao.reset()
+        for (id in listOf("mieru-plugin", "shadowquic-plugin", "juicity-plugin")) {
+            SagerDatabase.pluginDao.upsert(PluginEntity(id, executable))
+        }
     }
 
     /**
@@ -1225,10 +1234,12 @@ class ConfigBuilderTest : HusiKoinTest() {
 
     @Test
     fun `buildConfig should isolate an external proxy across proxy set member chains`() = runBlocking {
+        DataStore.providerMieru.set(ProtocolProvider.PLUGIN)
         val group = ProxyGroup(name = "group").applyDefaultValues()
         group.id = SagerDatabase.groupDao.createGroup(group)
         val external = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
             MieruBean().apply {
+                password = "test"
                 name = "external"
                 serverAddress = "1.1.1.1"
                 serverPort = 8964
@@ -1269,13 +1280,10 @@ class ConfigBuilderTest : HusiKoinTest() {
         )
 
         val result = buildConfig(proxySet, forTest = true)
-        val externalEntries = result.metadata.externalIndex
-            .flatMap { it.chain.values }
-            .filter { it.id == external.id }
-
-        assertEquals(2, externalEntries.size)
-        assertEquals(2, externalEntries.map { it.requireBean().finalPort }.toSet().size)
-        assertTrue(externalEntries.all { it !== external })
+        val entries = plugins(result)
+        assertEquals(2, entries.size)
+        assertEquals(2, entries.map { it.getValue("detour") }.distinct().size)
+        assertEquals(2, entries.map { it.getValue("tag") }.distinct().size)
     }
 
     @Test
@@ -1648,12 +1656,14 @@ class ConfigBuilderTest : HusiKoinTest() {
     }
 
     @Test
-    fun `buildConfig should connect nested external mapping to its continuation`() = runBlocking {
+    fun `buildConfig should connect nested external plugin to its continuation via detour`() = runBlocking {
+        DataStore.providerMieru.set(ProtocolProvider.PLUGIN)
         val group = ProxyGroup(name = "group").applyDefaultValues()
         group.id = SagerDatabase.groupDao.createGroup(group)
 
         val external = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
             MieruBean().apply {
+                password = "test"
                 name = "external"
                 serverAddress = "1.1.1.1"
                 serverPort = 8964
@@ -1695,32 +1705,25 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val result = buildConfig(outerChain, forTest = true)
         val outbounds = parseOutbounds(result)
-        val mappingRule = parseRouteRules(result).single {
-            it["outbound"]?.jsonPrimitive?.content == "member-exit" && it["inbound"] != null
-        }
-        val mappingTag = mappingRule["inbound"]!!.listableItems.single().jsonPrimitive.content
 
         assertEquals("set", result.metadata.mainTag)
         assertEquals(
             listOf("external"),
             outbounds["set"]!!["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content },
         )
-        assertTrue(mappingTag.startsWith("c-0-mapping-${external.id}-"))
-        assertTrue(
-            parseRouteRules(result).none {
-                it["outbound"]?.jsonPrimitive?.content == TAG_DIRECT &&
-                    it["inbound"]?.listableItems?.any { tag -> tag.jsonPrimitive.content == mappingTag } == true
-            },
-        )
+        assertEquals("member-exit", outbounds["external"]!!["detour"]?.jsonPrimitive?.content)
+        assertNull(outbounds["external"]!!["direct"])
         assertEquals("tail", outbounds["member-exit"]!!["detour"]?.jsonPrimitive?.content)
+        assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
         assertEquals(
             1,
-            result.metadata.externalIndex.flatMap { it.chain.values }.count { it.id == external.id },
+            plugins(result).size,
         )
     }
 
     @Test
     fun `buildConfig should isolate cached external profiles between chains`() = runBlocking {
+        DataStore.providerMieru.set(ProtocolProvider.PLUGIN)
         DataStore.serviceMode.set(Key.MODE_VPN)
         DataStore.tunAutoRedirect.set(false)
 
@@ -1728,6 +1731,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         group.id = SagerDatabase.groupDao.createGroup(group)
         val external = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
             MieruBean().apply {
+                password = "test"
                 name = "external"
                 serverAddress = "1.1.1.1"
                 serverPort = 8964
@@ -1756,22 +1760,10 @@ class ConfigBuilderTest : HusiKoinTest() {
             ),
         )
 
-        val externalEntries = buildConfig(chain).metadata.externalIndex
-            .flatMap { it.chain.entries }
-            .filter { it.value.id == external.id }
-
-        assertEquals(2, externalEntries.size)
-        assertEquals(2, externalEntries.map { it.key }.toSet().size)
-        assertTrue(externalEntries[0].value !== externalEntries[1].value)
-        assertEquals(
-            2,
-            externalEntries.map { it.value.requireBean().finalPort }.toSet().size,
-        )
-        for ([_, profile] in externalEntries) {
-            val bean = profile.requireBean()
-            assertEquals(LOCALHOST4, bean.finalAddress)
-            assertTrue(bean.finalPort in 1..65535)
-        }
+        val entries = plugins(buildConfig(chain))
+        assertEquals(2, entries.size)
+        assertEquals(2, entries.map { it.getValue("tag") }.distinct().size)
+        assertTrue(entries.all { it["direct"] == null })
     }
 
     @Test
@@ -3011,7 +3003,8 @@ class ConfigBuilderTest : HusiKoinTest() {
         }
 
     @Test
-    fun `buildConfig should point a mapped shadowquic plugin at its mapping inbound`() = runBlocking {
+    fun `buildConfig should relay a shadowquic plugin internally in test mode`() = runBlocking {
+        DataStore.providerShadowQUIC.set(ProtocolProvider.PLUGIN)
         val group = ProxyGroup(name = "group").applyDefaultValues()
         group.id = SagerDatabase.groupDao.createGroup(group)
 
@@ -3024,27 +3017,16 @@ class ConfigBuilderTest : HusiKoinTest() {
         )
         proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
-        // The URL test instance always routes plugins through a mapping inbound.
+        // The URL test instance always routes plugins through the internal relay.
         val result = buildConfig(proxy, forTest = true)
-        val mapping = parseInbounds(result).single {
-            it["tag"]?.jsonPrimitive?.content == "c-0-mapping-${proxy.id}"
-        }
-        val mappingPort = mapping["listen_port"]!!.jsonPrimitive.int
-        val bean = result.metadata.externalIndex
-            .flatMap { it.chain.values }
-            .single { it.id == proxy.id }
-            .requireBean() as ShadowQUICBean
-        val outbound = Json.parseToJsonElement(bean.buildShadowQUICConfig(PLUGIN_PORT, false, 0))
+        assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
+        assertNull(plugin(result)["direct"])
+        assertEquals("server.example.com", plugin(result)["server"]?.jsonPrimitive?.content)
+        assertEquals(8443, plugin(result)["server_port"]?.jsonPrimitive?.int)
+        val outbound = Json.parseToJsonElement(plugin(result).getValue("config").jsonPrimitive.content)
             .jsonObject["outbound"]!!.jsonObject
-
-        assertEquals("$LOCALHOST4:$mappingPort", outbound["addr"]?.jsonPrimitive?.content)
+        assertEquals("{{final_addr}}", outbound["addr"]?.jsonPrimitive?.content)
         assertEquals("server.example.com", outbound["server-name"]?.jsonPrimitive?.content)
-        val override = parseRouteRules(result).single {
-            it["inbound"]?.listableItems?.singleOrNull()?.jsonPrimitive?.content == mapping["tag"]!!.jsonPrimitive.content &&
-                it["override_address"] != null
-        }
-        assertEquals("server.example.com", override["override_address"]?.jsonPrimitive?.content)
-        assertEquals(8443, override["override_port"]?.jsonPrimitive?.int)
     }
 
     @Test
@@ -3084,6 +3066,74 @@ class ConfigBuilderTest : HusiKoinTest() {
     }
 
     @Test
+    fun `buildConfig should switch shadowquic and sunnyquic between core and plugin via providerShadowQUIC`() =
+        runBlocking {
+            val group = ProxyGroup(name = "group").applyDefaultValues()
+            group.id = SagerDatabase.groupDao.createGroup(group)
+
+            val shadowQUIC = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
+                ShadowQUICBean().apply {
+                    name = "shadowquic-core"
+                    serverAddress = "sq.example.com"
+                    serverPort = 8443
+                    username = "user"
+                    password = "pass"
+                    sni = "sni.example.com"
+                    subProtocol = ShadowQUICBean.SUB_PROTOCOL_SHADOW_QUIC
+                }.applyDefaultValues(),
+            )
+            shadowQUIC.id = SagerDatabase.proxyDao.addProxy(shadowQUIC)
+
+            val sunnyQUIC = ProxyEntity(groupId = group.id, userOrder = 2).putBean(
+                ShadowQUICBean().apply {
+                    name = "sunnyquic-core"
+                    serverAddress = "sunny.example.com"
+                    serverPort = 443
+                    username = "user"
+                    password = "pass"
+                    sni = "sni.example.com"
+                    subProtocol = ShadowQUICBean.SUB_PROTOCOL_SUNNY_QUIC
+                    extraPaths = "eth0 -> extra.example.com:8443"
+                    maxPaths = 1
+                }.applyDefaultValues(),
+            )
+            sunnyQUIC.id = SagerDatabase.proxyDao.addProxy(sunnyQUIC)
+
+            DataStore.providerShadowQUIC.set(ProtocolProvider.CORE)
+
+            val shadowCoreResult = buildConfig(shadowQUIC, forTest = true)
+            assertTrue(plugins(shadowCoreResult).isEmpty())
+            val shadowOutbound = assertNotNull(parseOutbounds(shadowCoreResult)["shadowquic-core"])
+            assertEquals(SingBoxConstants.TYPE_SHADOWQUIC, shadowOutbound["type"]?.jsonPrimitive?.content)
+            assertEquals("sq.example.com", shadowOutbound["server"]?.jsonPrimitive?.content)
+            assertEquals(8443, shadowOutbound["server_port"]?.jsonPrimitive?.int)
+            val shadowJls = shadowOutbound["tls"]!!.jsonObject["jls"]!!.jsonObject
+            assertEquals("user", shadowJls["username"]?.jsonPrimitive?.content)
+            assertEquals("pass", shadowJls["password"]?.jsonPrimitive?.content)
+
+            val sunnyCoreResult = buildConfig(sunnyQUIC, forTest = true)
+            assertTrue(plugins(sunnyCoreResult).isEmpty())
+            val sunnyOutbound = assertNotNull(parseOutbounds(sunnyCoreResult)["sunnyquic-core"])
+            assertEquals(SingBoxConstants.TYPE_SUNNYQUIC, sunnyOutbound["type"]?.jsonPrimitive?.content)
+            assertEquals("sunny.example.com", sunnyOutbound["server"]?.jsonPrimitive?.content)
+            assertEquals(2, sunnyOutbound["max_paths"]?.jsonPrimitive?.int)
+            val sunnyExtra = sunnyOutbound["extra_paths"]!!.jsonArray.single().jsonObject
+            assertEquals("extra.example.com", sunnyExtra["server"]?.jsonPrimitive?.content)
+            assertEquals(8443, sunnyExtra["server_port"]?.jsonPrimitive?.int)
+            assertEquals("eth0", sunnyExtra["bind_interface"]?.jsonPrimitive?.content)
+
+            DataStore.providerShadowQUIC.set(ProtocolProvider.PLUGIN)
+
+            val shadowPluginResult = buildConfig(shadowQUIC, forTest = true)
+            assertEquals(SingBoxConstants.TYPE_PLUGIN, plugin(shadowPluginResult)["type"]?.jsonPrimitive?.content)
+            assertNotNull(shadowPluginResult.metadata.pluginRuntime)
+
+            val sunnyPluginResult = buildConfig(sunnyQUIC, forTest = true)
+            assertEquals(SingBoxConstants.TYPE_PLUGIN, plugin(sunnyPluginResult)["type"]?.jsonPrimitive?.content)
+            assertNotNull(sunnyPluginResult.metadata.pluginRuntime)
+        }
+
+    @Test
     fun `buildConfig should let a first-hop juicity plugin protect its sockets under VPN`() = runBlocking {
         DataStore.serviceMode.set(Key.MODE_VPN)
         DataStore.tunAutoRedirect.set(true)
@@ -3094,7 +3144,6 @@ class ConfigBuilderTest : HusiKoinTest() {
         val proxy = createJuicityProxy(groupId = group.id, order = 1)
 
         val result = buildConfig(proxy)
-        val pluginPort = result.metadata.externalIndex.single().chain.keys.single()
         assertTrue(
             parseRouteRules(result).none {
                 it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_BYPASS
@@ -3102,16 +3151,13 @@ class ConfigBuilderTest : HusiKoinTest() {
         )
 
         if (PlatformInfo.isAndroid || PlatformInfo.isLinux) {
-            assertEquals(setOf(pluginPort), result.metadata.protectedPluginPorts)
-            assertTrue(
-                parseInbounds(result).none { it["tag"]?.jsonPrimitive?.content == "c-0-mapping-${proxy.id}" },
-            )
+            assertEquals("true", plugin(result)["protect"]?.jsonPrimitive?.content)
+            assertEquals("true", plugin(result)["direct"]?.jsonPrimitive?.content)
         } else {
-            assertTrue(result.metadata.protectedPluginPorts.isEmpty())
-            assertTrue(
-                parseInbounds(result).any { it["tag"]?.jsonPrimitive?.content == "c-0-mapping-${proxy.id}" },
-            )
+            assertNull(plugin(result)["protect"])
+            assertNull(plugin(result)["direct"])
         }
+        assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
     }
 
     @Test
@@ -3185,14 +3231,15 @@ class ConfigBuilderTest : HusiKoinTest() {
 
         val result = buildConfig(chain)
 
-        // Its traffic goes through the mapping inbound to the next hop, so it must not bypass the VPN.
-        assertTrue(result.metadata.protectedPluginPorts.isEmpty())
-        val bean = result.metadata.externalIndex.single().chain.values.single().requireBean()
-        assertEquals(LOCALHOST4, bean.finalAddress)
+        // Its traffic goes through the internal relay to the next hop, so it must not bypass the VPN.
+        assertNull(plugin(result)["protect"])
+        assertNull(plugin(result)["direct"])
+        assertEquals("first-hop", plugin(result)["detour"]?.jsonPrimitive?.content)
     }
 
     @Test
     fun `buildConfig should map a plugin whose protect client is Android-only off Android under VPN`() = runBlocking {
+        DataStore.providerMieru.set(ProtocolProvider.PLUGIN)
         DataStore.serviceMode.set(Key.MODE_VPN)
         DataStore.tunAutoRedirect.set(false)
 
@@ -3200,6 +3247,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         group.id = SagerDatabase.groupDao.createGroup(group)
         val proxy = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
             MieruBean().apply {
+                password = "test"
                 name = "mieru"
                 serverAddress = "1.1.1.1"
                 serverPort = 8964
@@ -3208,19 +3256,19 @@ class ConfigBuilderTest : HusiKoinTest() {
         proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
         val result = buildConfig(proxy)
-        val bean = result.metadata.externalIndex.single().chain.values.single().requireBean()
 
         if (PlatformInfo.isAndroid) {
-            assertEquals(1, result.metadata.protectedPluginPorts.size)
-            assertEquals("1.1.1.1", bean.finalAddress)
+            assertEquals("true", plugin(result)["protect"]?.jsonPrimitive?.content)
+            assertEquals("true", plugin(result)["direct"]?.jsonPrimitive?.content)
         } else {
-            assertTrue(result.metadata.protectedPluginPorts.isEmpty())
-            assertEquals(LOCALHOST4, bean.finalAddress)
+            assertNull(plugin(result)["protect"])
+            assertNull(plugin(result)["direct"])
         }
     }
 
     @Test
     fun `buildConfig should bypass unprotected plugin processes only with Linux tun auto redirect`() = runBlocking {
+        DataStore.providerMieru.set(ProtocolProvider.PLUGIN)
         if (!PlatformInfo.isLinux) return@runBlocking
         DataStore.serviceMode.set(Key.MODE_VPN)
         DataStore.tunAutoRedirect.set(true)
@@ -3229,6 +3277,7 @@ class ConfigBuilderTest : HusiKoinTest() {
         group.id = SagerDatabase.groupDao.createGroup(group)
         val proxy = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
             MieruBean().apply {
+                password = "test"
                 serverAddress = "1.1.1.1"
                 serverPort = 8964
             }.applyDefaultValues(),
@@ -3245,14 +3294,11 @@ class ConfigBuilderTest : HusiKoinTest() {
             SagerDatabase.pluginDao.upsert(PluginEntity("mieru-plugin", link.absolutePath))
 
             val result = buildConfig(proxy)
-            val bean = result.metadata.externalIndex.single().chain.values.single().requireBean()
-            assertEquals("1.1.1.1", bean.finalAddress)
-            assertEquals(8964, bean.finalPort)
-            assertTrue(result.metadata.protectedPluginPorts.isEmpty())
+            assertEquals("true", plugin(result)["direct"]?.jsonPrimitive?.content)
+            assertEquals(8964, plugin(result)["server_port"]?.jsonPrimitive?.int)
+            assertNull(plugin(result)["protect"])
             assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
-            val pluginPort = result.metadata.externalIndex.single().chain.keys.single()
-            val spec = buildPluginSpecs(result.metadata, mapOf(pluginPort to PluginConfig(proxy.type, "{}"))).single()
-            assertEquals(link.absolutePath, spec.command.first())
+            assertEquals(link.absolutePath, plugin(result)["command"]!!.jsonArray.first().jsonPrimitive.content)
             val bypass = parseRouteRules(result).first()
             assertEquals(SingBoxConstants.ACTION_BYPASS, bypass["action"]?.jsonPrimitive?.content)
             assertEquals(TAG_DIRECT, bypass["outbound"]?.jsonPrimitive?.content)
@@ -3261,9 +3307,8 @@ class ConfigBuilderTest : HusiKoinTest() {
                 bypass["process_path"]!!.listableItems.map { it.jsonPrimitive.content },
             )
 
-            fun assertMapped(result: ConfigBuildResult) {
-                val mappedBean = result.metadata.externalIndex.single().chain.values.single().requireBean()
-                assertEquals(LOCALHOST4, mappedBean.finalAddress)
+            fun assertRelayed(result: ConfigBuildResult) {
+                assertNull(plugin(result)["direct"])
                 assertTrue(
                     parseRouteRules(result).none {
                         it["action"]?.jsonPrimitive?.content == SingBoxConstants.ACTION_BYPASS
@@ -3271,12 +3316,12 @@ class ConfigBuilderTest : HusiKoinTest() {
                 )
             }
 
-            assertMapped(buildConfig(proxy, forTest = true))
+            assertRelayed(buildConfig(proxy, forTest = true))
             DataStore.tunAutoRedirect.set(false)
-            assertMapped(buildConfig(proxy))
+            assertRelayed(buildConfig(proxy))
             DataStore.tunAutoRedirect.set(true)
             DataStore.serviceMode.set(Key.MODE_PROXY)
-            assertMapped(buildConfig(proxy))
+            assertRelayed(buildConfig(proxy))
 
             DataStore.serviceMode.set(Key.MODE_VPN)
             val firstHop = createSocksProxy(
@@ -3292,14 +3337,74 @@ class ConfigBuilderTest : HusiKoinTest() {
                 name = "plugin-chain",
                 proxies = listOf(firstHop.id, proxy.id),
             )
-            assertMapped(buildConfig(chain))
+            assertRelayed(buildConfig(chain))
         } finally {
             directory.deleteRecursively()
         }
     }
 
     @Test
-    fun `buildConfig emits socks outbound and registers externalIndex for CustomPluginBean`() = runBlocking {
+    fun `external templates preserve credentials and generate interoperable plugin requests`() = runBlocking {
+        DataStore.providerMieru.set(ProtocolProvider.PLUGIN)
+        DataStore.providerHysteria2.set(ProtocolProvider.PLUGIN)
+        DataStore.providerNaive.set(ProtocolProvider.PLUGIN)
+        DataStore.providerShadowQUIC.set(ProtocolProvider.PLUGIN)
+        usePluginForJuicity()
+        val group = ProxyGroup(name = "plugins").applyDefaultValues()
+        group.id = SagerDatabase.groupDao.createGroup(group)
+        val fixtures = System.getenv("HUSI_PLUGIN_FIXTURES")?.let(::File)
+        val password = "test{{listen_port}}"
+        for (bean in listOf(
+            MieruBean().apply {
+                username = "test"
+                this.password = password
+            },
+            NaiveBean().apply {
+                username = "test"
+                this.password = password
+            },
+            HysteriaBean().apply {
+                authPayload = password
+                serverPorts = "9443"
+            },
+            JuicityBean().apply {
+                uuid = "00000000-0000-4000-8000-000000000001"
+                this.password = password
+            },
+            ShadowQUICBean().apply {
+                username = "test"
+                this.password = password
+            },
+        )) {
+            bean.serverAddress = if (bean is HysteriaBean) "example.invalid" else "127.0.0.1"
+            bean.serverPort = 9443
+            bean.name = "插件-" + bean.pluginEntry().pluginId
+            val entity = ProxyEntity(groupId = group.id).putBean(bean.applyDefaultValues())
+            entity.id = SagerDatabase.proxyDao.addProxy(entity)
+            val id = bean.pluginEntry().pluginId
+            val binary = id.substringBefore("-plugin").removeSuffix("2")
+            val path = fixtures?.resolve(binary)?.takeIf { it.canExecute() }?.absolutePath ?: executable
+            SagerDatabase.pluginDao.upsert(PluginEntity(id, path))
+            val result = buildConfig(entity, forTest = true)
+            val plugin = plugin(result)
+            val template = plugin.getValue("config").jsonPrimitive.content
+            assertTrue("{{listen_" in template)
+            assertTrue("{{final_" in template)
+            if (bean !is NaiveBean) assertTrue(password in template)
+            if (bean is HysteriaBean) {
+                val tls = Json.parseToJsonElement(template).jsonObject.getValue("tls").jsonObject
+                assertEquals(bean.serverAddress, tls.getValue("sni").jsonPrimitive.content)
+            }
+            assertNull(plugin["direct"])
+            val runtime = assertNotNull(result.metadata.pluginRuntime)
+            fixtures?.resolve("$binary.pb")?.writeBytes(
+                StartServiceRequest(config = result.configJson, plugin_runtime = runtime).encode(),
+            )
+        }
+    }
+
+    @Test
+    fun `buildConfig emits plugin outbound for CustomPluginBean`() = runBlocking {
         DataStore.serviceMode.set(Key.MODE_PROXY)
 
         val group = ProxyGroup(name = "group").applyDefaultValues()
@@ -3307,26 +3412,22 @@ class ConfigBuilderTest : HusiKoinTest() {
         val proxy = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
             CustomPluginBean().apply {
                 name = "custom"
-                executablePath = "/tmp/custom-plugin"
+                executablePath = executable
             }.applyDefaultValues(),
         )
         proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
         val result = buildConfig(proxy)
-        val chainEntry = result.metadata.externalIndex.single().chain.entries.single()
-        val pluginPort = chainEntry.key
-
-        assertEquals(proxy.id, chainEntry.value.id)
-        val outbound = assertNotNull(parseOutbounds(result)[result.metadata.mainTag])
-        assertEquals(SingBoxConstants.TYPE_SOCKS, outbound["type"]?.jsonPrimitive?.content)
-        assertEquals(LOCALHOST4, outbound["server"]?.jsonPrimitive?.content)
-        assertEquals(pluginPort, outbound["server_port"]?.jsonPrimitive?.int)
-        assertTrue(result.metadata.protectedPluginPorts.isEmpty())
+        val outbound = plugin(result)
+        assertEquals(result.metadata.mainTag, outbound["tag"]?.jsonPrimitive?.content)
+        assertNotNull(result.metadata.pluginRuntime)
+        assertEquals("true", outbound["direct"]?.jsonPrimitive?.content)
+        assertNull(plugin(result)["protect"])
         assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
     }
 
     @Test
-    fun `buildConfig creates direct mapping inbound for CustomPluginBean with server and without supportProtect`() =
+    fun `buildConfig relays CustomPluginBean internally with server and without supportProtect`() =
         runBlocking {
             DataStore.serviceMode.set(Key.MODE_VPN)
             DataStore.tunAutoRedirect.set(false)
@@ -3336,6 +3437,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             val proxy = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
                 CustomPluginBean().apply {
                     name = "custom-mapped"
+                    executablePath = executable
                     serverAddress = "example.com"
                     serverPort = 443
                     supportProtect = false
@@ -3344,27 +3446,16 @@ class ConfigBuilderTest : HusiKoinTest() {
             proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
             val result = buildConfig(proxy)
-            val bean = result.metadata.externalIndex.single().chain.values.single().requireBean()
-            val directInbound = parseInbounds(result).single {
-                it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT
-            }
-            val mappingPort = directInbound["listen_port"]!!.jsonPrimitive.int
-            val mappingTag = directInbound["tag"]!!.jsonPrimitive.content
-
-            assertTrue(result.metadata.protectedPluginPorts.isEmpty())
-            assertEquals(LOCALHOST4, directInbound["listen"]?.jsonPrimitive?.content)
-            assertEquals(LOCALHOST4, bean.finalAddress)
-            assertEquals(mappingPort, bean.finalPort)
-            assertTrue(
-                parseRouteRules(result).any { rule ->
-                    rule["outbound"]?.jsonPrimitive?.content == TAG_DIRECT &&
-                        rule["inbound"]?.listableItems?.map { it.jsonPrimitive.content } == listOf(mappingTag)
-                },
-            )
+            assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
+            assertNull(plugin(result)["protect"])
+            assertNull(plugin(result)["direct"])
+            assertEquals("example.com", plugin(result)["server"]?.jsonPrimitive?.content)
+            assertEquals(443, plugin(result)["server_port"]?.jsonPrimitive?.int)
+            assertNotNull(plugin(result)["domain_resolver"])
         }
 
     @Test
-    fun `buildConfig protects CustomPluginBean port and skips mapping when supportProtect is true in VPN mode`() =
+    fun `buildConfig protects CustomPluginBean port and enables direct dial when supportProtect is true in VPN mode`() =
         runBlocking {
             DataStore.serviceMode.set(Key.MODE_VPN)
 
@@ -3373,6 +3464,7 @@ class ConfigBuilderTest : HusiKoinTest() {
             val proxy = ProxyEntity(groupId = group.id, userOrder = 1).putBean(
                 CustomPluginBean().apply {
                     name = "custom-protect"
+                    executablePath = executable
                     serverAddress = "1.1.1.1"
                     serverPort = 443
                     supportProtect = true
@@ -3381,18 +3473,14 @@ class ConfigBuilderTest : HusiKoinTest() {
             proxy.id = SagerDatabase.proxyDao.addProxy(proxy)
 
             val result = buildConfig(proxy, forTest = false)
-            val entry = result.metadata.externalIndex.single().chain.entries.single()
-            val pluginPort = entry.key
-            val bean = entry.value.requireBean()
-
-            assertEquals(setOf(pluginPort), result.metadata.protectedPluginPorts)
-            assertEquals("1.1.1.1", bean.finalAddress)
-            assertEquals(443, bean.finalPort)
+            assertEquals("true", plugin(result)["protect"]?.jsonPrimitive?.content)
+            assertEquals("true", plugin(result)["direct"]?.jsonPrimitive?.content)
+            assertEquals(443, plugin(result)["server_port"]?.jsonPrimitive?.int)
             assertTrue(parseInbounds(result).none { it["type"]?.jsonPrimitive?.content == SingBoxConstants.TYPE_DIRECT })
         }
 
     @Test
-    fun `buildPluginSpecs expands CustomPluginBean command environment and config files end to end`() =
+    fun `buildConfig preserves plugin templates and keeps runtime data out of exports`() =
         runBlocking {
             DataStore.serviceMode.set(Key.MODE_VPN)
             DataStore.logLevel.set(3)
@@ -3430,36 +3518,20 @@ class ConfigBuilderTest : HusiKoinTest() {
                 withConfig.id = SagerDatabase.proxyDao.addProxy(withConfig)
 
                 val result = buildConfig(withConfig)
-                val pluginPort = result.metadata.externalIndex.single().chain.keys.single()
-                val cacheFiles = mutableListOf<PlatformFile>()
-                val pluginConfigs = initPlugins(result.metadata, cacheFiles)
-                val spec = buildPluginSpecs(result.metadata, pluginConfigs).single()
-
-                val expectedConfigName = "custom_${pluginPort}_client.yaml"
-                val expectedToken = $$"${file:$$expectedConfigName}"
-                val expectedConfig = "listen: 127.0.0.1:$pluginPort\n" +
-                    "server: vpn.example.com:8443\n" +
-                    "ca: ${caFile.invariantPathString()}\n" +
-                    "cache: ${repository.cacheDir.invariantPathString()}\n" +
-                    "log: warn"
-
+                val spec = plugin(result)
                 assertEquals(
-                    listOf(
-                        executable.absolutePath,
-                        "--listen", "127.0.0.1:$pluginPort",
-                        "--remote", "vpn.example.com:8443",
-                        "-c", expectedToken,
-                        "--protect", protectPath,
-                    ),
-                    spec.command,
+                    listOf(executable.absolutePath, "--listen", "{{listen_addr}}", "--remote", "{{final_addr}}",
+                        "-c", "{{config}}", "--protect", "{{protect_path}}"),
+                    spec.getValue("command").jsonArray.map { it.jsonPrimitive.content },
                 )
-                assertEquals(caFile.absolutePath(), spec.environment["SSL_CERT_FILE"])
-                assertEquals("/not_exists", spec.environment["SSL_CERT_DIR"])
-                assertEquals(caPem, spec.environment["CA_PEM"])
-                assertEquals(expectedToken, spec.environment["CFG_PATH"])
-                assertEquals(1, spec.files.size)
-                assertEquals(expectedConfigName, spec.files.single().name)
-                assertEquals(expectedConfig, spec.files.single().content.utf8())
+                assertEquals("{{ca_content}}", spec.getValue("environment").jsonObject["CA_PEM"]?.jsonPrimitive?.content)
+                assertEquals(caPem, result.metadata.pluginRuntime?.ca_content)
+                assertEquals("custom_client.yaml", spec["config_name"]?.jsonPrimitive?.content)
+                assertEquals(withConfig.requireBean().let { (it as CustomPluginBean).config }, spec["config"]?.jsonPrimitive?.content)
+                val exported = buildConfig(withConfig, forExport = true)
+                assertNull(exported.metadata.pluginRuntime)
+                assertFalse(exported.configJson.contains(executable.absolutePath))
+                assertTrue(exported.configJson.contains("{{listen_addr}}"))
 
                 val withoutConfig = ProxyEntity(groupId = group.id, userOrder = 2).putBean(
                     CustomPluginBean().apply {
@@ -3473,20 +3545,9 @@ class ConfigBuilderTest : HusiKoinTest() {
                 withoutConfig.id = SagerDatabase.proxyDao.addProxy(withoutConfig)
 
                 val noConfigResult = buildConfig(withoutConfig)
-                val noConfigPort = noConfigResult.metadata.externalIndex.single().chain.keys.single()
-                val noConfigPluginConfigs = initPlugins(noConfigResult.metadata, cacheFiles)
-                val noConfigSpec = buildPluginSpecs(noConfigResult.metadata, noConfigPluginConfigs).single()
-
-                assertEquals(
-                    listOf(
-                        executable.absolutePath,
-                        "--listen", "127.0.0.1:$noConfigPort",
-                        "--cfg", "",
-                    ),
-                    noConfigSpec.command,
-                )
-                assertEquals("", noConfigSpec.environment["EMPTY_CFG"])
-                assertTrue(noConfigSpec.files.isEmpty())
+                val noConfigSpec = plugin(noConfigResult)
+                assertEquals("{{config}}", noConfigSpec["command"]!!.jsonArray.last().jsonPrimitive.content)
+                assertNull(noConfigSpec["config"])
             } finally {
                 caFileIo.delete()
                 tempDir.deleteRecursively()
@@ -4176,6 +4237,3 @@ class ConfigBuilderTest : HusiKoinTest() {
         return proxy
     }
 }
-
-// Local SOCKS port the plugin listens on; irrelevant to where it dials.
-private const val PLUGIN_PORT = 1080

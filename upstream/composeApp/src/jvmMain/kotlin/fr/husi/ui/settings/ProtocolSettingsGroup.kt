@@ -2,7 +2,6 @@ package fr.husi.ui.settings
 
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.text.AnnotatedString
-import fr.husi.Key
 import fr.husi.ProtocolProvider
 import fr.husi.compose.IconMaskColors
 import fr.husi.compose.ListPreference
@@ -23,8 +22,10 @@ import fr.husi.resources.hysteria2_provider
 import fr.husi.resources.hysteria_download_mbps
 import fr.husi.resources.hysteria_upload_mbps
 import fr.husi.resources.juicity_provider
+import fr.husi.resources.mieru_provider
 import fr.husi.resources.plugin
 import fr.husi.resources.provider_naive
+import fr.husi.resources.shadowquic_provider
 import fr.husi.ui.StringOrRes
 import fr.husi.ui.stringOrRes
 import me.zhanghai.compose.preference.ListPreferenceType
@@ -39,7 +40,7 @@ internal fun PreferenceGroupScope.protocolSettingsGroup(
         else -> StringOrRes.Direct("sing-box")
     }
 
-    item(Key.UPLOAD_SPEED, PreferenceType.TEXT_FIELD) {
+    item(DataStore.uploadSpeed.key, PreferenceType.TEXT_FIELD) {
         val uploadSpeedValue by DataStore.uploadSpeed.collectAsStateWithLifecycle()
         TextFieldPreference(
             value = uploadSpeedValue,
@@ -62,7 +63,7 @@ internal fun PreferenceGroupScope.protocolSettingsGroup(
         }
     }
 
-    item(Key.DOWNLOAD_SPEED, PreferenceType.TEXT_FIELD) {
+    item(DataStore.downloadSpeed.key, PreferenceType.TEXT_FIELD) {
         val downloadSpeedValue by DataStore.downloadSpeed.collectAsStateWithLifecycle()
         TextFieldPreference(
             value = downloadSpeedValue,
@@ -82,7 +83,7 @@ internal fun PreferenceGroupScope.protocolSettingsGroup(
         }
     }
 
-    item(Key.PROVIDER_HYSTERIA2, PreferenceType.LIST) {
+    item(DataStore.providerHysteria2.key, PreferenceType.LIST) {
         val hysteria2ProviderValue by DataStore.providerHysteria2.collectAsStateWithLifecycle()
         ListPreference(
             value = hysteria2ProviderValue,
@@ -104,7 +105,7 @@ internal fun PreferenceGroupScope.protocolSettingsGroup(
         )
     }
 
-    item(Key.PROVIDER_JUICITY, PreferenceType.LIST) {
+    item(DataStore.providerJuicity.key, PreferenceType.LIST) {
         val juicityProviderValue by DataStore.providerJuicity.collectAsStateWithLifecycle()
         ListPreference(
             value = juicityProviderValue,
@@ -126,7 +127,29 @@ internal fun PreferenceGroupScope.protocolSettingsGroup(
         )
     }
 
-    item(Key.PROVIDER_NAIVE, PreferenceType.LIST) {
+    item(DataStore.providerMieru.key, PreferenceType.LIST) {
+        val mieruProviderValue by DataStore.providerMieru.collectAsStateWithLifecycle()
+        ListPreference(
+            value = mieruProviderValue,
+            onValueChange = {
+                DataStore.providerMieru.setBlocking(it)
+                needReload()
+            },
+            values = listOf(ProtocolProvider.CORE, ProtocolProvider.PLUGIN),
+            title = { Text(stringResource(Res.string.mieru_provider)) },
+            icon = {
+                MaskedIcon(
+                    Res.drawable.flight_takeoff,
+                    color = IconMaskColors.IconLightYellow,
+                )
+            },
+            summary = { Text(stringOrRes(pluginProviderText(mieruProviderValue))) },
+            type = ListPreferenceType.DROPDOWN_MENU,
+            valueToText = { AnnotatedString(stringOrRes(pluginProviderText(it))) },
+        )
+    }
+
+    item(DataStore.providerNaive.key, PreferenceType.LIST) {
         val naiveProviderValue by DataStore.providerNaive.collectAsStateWithLifecycle()
         ListPreference(
             value = naiveProviderValue,
@@ -143,6 +166,28 @@ internal fun PreferenceGroupScope.protocolSettingsGroup(
                 )
             },
             summary = { Text(stringOrRes(pluginProviderText(naiveProviderValue))) },
+            type = ListPreferenceType.DROPDOWN_MENU,
+            valueToText = { AnnotatedString(stringOrRes(pluginProviderText(it))) },
+        )
+    }
+
+    item(DataStore.providerShadowQUIC.key, PreferenceType.LIST) {
+        val shadowQUICProviderValue by DataStore.providerShadowQUIC.collectAsStateWithLifecycle()
+        ListPreference(
+            value = shadowQUICProviderValue,
+            onValueChange = {
+                DataStore.providerShadowQUIC.setBlocking(it)
+                needReload()
+            },
+            values = listOf(ProtocolProvider.CORE, ProtocolProvider.PLUGIN),
+            title = { Text(stringResource(Res.string.shadowquic_provider)) },
+            icon = {
+                MaskedIcon(
+                    Res.drawable.flight_takeoff,
+                    color = IconMaskColors.IconLightYellow,
+                )
+            },
+            summary = { Text(stringOrRes(pluginProviderText(shadowQUICProviderValue))) },
             type = ListPreferenceType.DROPDOWN_MENU,
             valueToText = { AnnotatedString(stringOrRes(pluginProviderText(it))) },
         )

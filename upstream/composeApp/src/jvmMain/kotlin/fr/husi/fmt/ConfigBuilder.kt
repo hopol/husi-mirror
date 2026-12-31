@@ -18,12 +18,15 @@ import fr.husi.database.ProxyEntity
 import fr.husi.database.ProxyEntity.Companion.TYPE_CONFIG
 import fr.husi.database.RuleEntity
 import fr.husi.database.SagerDatabase
-import fr.husi.fmt.ConfigMetadata.IndexEntity
+import fr.husi.bg.buildPluginOutbound
+import fr.husi.bg.pluginRuntime
+import fr.husi.proto.v1.PluginRuntime
 import fr.husi.fmt.anytls.AnyTLSBean
 import fr.husi.fmt.anytls.buildSingBoxOutboundAnyTLSBean
 import fr.husi.fmt.config.ConfigBean
 import fr.husi.fmt.direct.DirectBean
 import fr.husi.fmt.direct.buildSingBoxOutboundDirectBean
+import fr.husi.fmt.hysteria.HopPort
 import fr.husi.fmt.hysteria.HysteriaBean
 import fr.husi.fmt.hysteria.buildSingBoxOutboundHysteriaBean
 import fr.husi.fmt.ikev2.IKEv2Bean
@@ -34,6 +37,8 @@ import fr.husi.fmt.internal.buildSingBoxOutboundProxySetBean
 import fr.husi.fmt.internal.resolveMemberReferences
 import fr.husi.fmt.juicity.JuicityBean
 import fr.husi.fmt.juicity.buildSingBoxOutboundJuicityBean
+import fr.husi.fmt.mieru.MieruBean
+import fr.husi.fmt.mieru.buildSingBoxOutboundMieruBean
 import fr.husi.fmt.masque.MASQUEBean
 import fr.husi.fmt.masque.buildSingBoxEndpointMASQUEBean
 import fr.husi.fmt.naive.NaiveBean
@@ -43,6 +48,7 @@ import fr.husi.fmt.openconnect.buildSingBoxEndpointOpenConnectBean
 import fr.husi.fmt.openvpn.OpenVPNBean
 import fr.husi.fmt.openvpn.buildSingBoxEndpointOpenVPNBean
 import fr.husi.fmt.shadowquic.ShadowQUICBean
+import fr.husi.fmt.shadowquic.buildSingBoxOutboundShadowQUICBean
 import fr.husi.fmt.shadowquic.parseSunnyQUICExtraPaths
 import fr.husi.fmt.shadowsocks.ShadowsocksBean
 import fr.husi.fmt.shadowsocks.buildSingBoxOutboundShadowsocksBean
@@ -76,7 +82,6 @@ import fr.husi.fmt.singbox.SingBoxOptions.NewDNSServerOptions_MDNSDNSServerOptio
 import fr.husi.fmt.singbox.SingBoxOptions.OptimisticDNSOptions
 import fr.husi.fmt.singbox.SingBoxOptions.Outbound
 import fr.husi.fmt.singbox.SingBoxOptions.Outbound_DirectOptions
-import fr.husi.fmt.singbox.SingBoxOptions.Outbound_SOCKSOptions
 import fr.husi.fmt.singbox.SingBoxOptions.Rule_Default
 import fr.husi.fmt.singbox.SingBoxOptions.Service_APIOptions
 import fr.husi.fmt.singbox.SingBoxOptions.User
@@ -95,6 +100,8 @@ import fr.husi.fmt.ssh.buildSingBoxOutboundSSHBean
 import fr.husi.fmt.sstp.SSTPBean
 import fr.husi.fmt.sstp.buildSingBoxEndpointSSTPBean
 import fr.husi.fmt.tailscale.TailcatBean
+import fr.husi.fmt.netbird.NetBirdBean
+import fr.husi.fmt.netbird.buildNetBirdEndpoint
 import fr.husi.fmt.tailscale.TailscaleBean
 import fr.husi.fmt.tailscale.buildSingBoxEndpointTailscaleBean
 import fr.husi.fmt.tailscale.buildSingBoxOutboundTailcatBean
@@ -118,7 +125,6 @@ import fr.husi.ktx.kxs
 import fr.husi.ktx.listByLineIgnoringComments
 import fr.husi.ktx.listByLineOrComma
 import fr.husi.ktx.mergeJson
-import fr.husi.ktx.mkPort
 import fr.husi.ktx.readText
 import fr.husi.ktx.serverAddressDomainStrategy
 import fr.husi.ktx.showToast
@@ -255,15 +261,12 @@ class ConfigBuildResult(
 
 class ConfigMetadata(
     val mainTag: String,
-    val externalIndex: List<IndexEntity>,
-    val protectedPluginPorts: Set<Int> = emptySet(),
+    val pluginRuntime: PluginRuntime? = null,
     val trafficProfiles: List<ProxyEntity>,
     val tagToID: Map<String, Long>,
     val trafficGraph: Map<String, TrafficNode> = emptyMap(),
     val ruleApps: RuleApps = RuleApps(),
-) {
-    data class IndexEntity(val chain: LinkedHashMap<Int, ProxyEntity>)
-}
+)
 
 data class RuleApps(
     val packageNames: Set<String> = emptySet(),
@@ -299,7 +302,6 @@ suspend fun buildConfig(
                 bean.config,
                 ConfigMetadata(
                     mainTag = tagProxy,
-                    externalIndex = listOf(),
                     trafficProfiles = listOf(proxy),
                     tagToID = mapOf(tagProxy to proxy.id),
                 ),
@@ -692,8 +694,7 @@ suspend fun buildConfig(
         }
         .toMap()
         .takeIf { it.isNotEmpty() }
-    val externalIndexMap = ArrayList<IndexEntity>()
-    val protectedPluginPorts = HashSet<Int>()
+    var hasPlugins = false
     val bypassPluginPaths = LinkedHashSet<String>()
     val networkStrategy = DataStore.networkStrategy.get()
     val fakeDNSRange4 = ifOrNull(useFakeDns && networkStrategy != SingBoxConstants.STRATEGY_IPV6_ONLY) {
@@ -714,10 +715,6 @@ suspend fun buildConfig(
     lateinit var mainRef: OutboundReference
 
     val allocatedTags = mutableSetOf(TAG_DIRECT, TAG_BLOCK, TAG_BRIDGE)
-    // server+port:tags
-    // This structure may reduce rules when multiple rules share the same server+port.
-    val mappingOverride: LinkedHashMap<Pair<String, Int>, MutableList<String>> =
-        LinkedHashMap()
     val vpnWithPushDNS = mutableMapOf<String, String>() // endpointTag:dnsType
 
     return MyOptions().apply {
@@ -890,15 +887,9 @@ suspend fun buildConfig(
             val resolvedChain = entity.resolveChain()
             val profileList = resolvedChain.entries.map { it.copyForBuild() }
             val profileEntriesByKey = profileList.associateBy { it.key }
-            var currentOutbound = mutableMapOf<String, Any?>()
-            val externalChainMap = LinkedHashMap<Int, ProxyEntity>()
-            externalIndexMap.add(IndexEntity(externalChainMap))
-
-            val chainTag = "c-$chainId"
 
             val isProxySet = entity.type == ProxyEntity.TYPE_PROXY_SET
             val outboundsByTag = HashMap<String, JSONMap>()
-            val mappingInboundTags = HashMap<ChainEntryKey, String>()
             val outboundChunkStart = outbounds!!.size
 
             // sing-box derives tags from the final base tag. Reserve the whole family together
@@ -936,26 +927,15 @@ suspend fun buildConfig(
                 entry.key to tag
             }
 
-            suspend fun connectChainNode(previousEntry: ChainEntry, targetRef: OutboundReference) {
+            fun connectChainNode(previousEntry: ChainEntry, targetRef: OutboundReference) {
                 val previousEntity = previousEntry.entity
-                if (previousEntity.needExternal()) {
-                    route!!.rules!!.add(
-                        Rule_Default().apply {
-                            inbound = listableOf(
-                                checkNotNull(mappingInboundTags[previousEntry.key]),
-                            )
-                            outbound = targetRef
-                        }.asKxsMap(),
-                    )
-                } else {
-                    val previousTag = checkNotNull(reservedTags[previousEntry.key])
-                    val outbound = outboundsByTag.getValue(previousTag)
-                    val type = outbound["type"]
-                    check(type != SingBoxConstants.TYPE_TAILSCALE) {
-                        "${previousEntity.displayName()} ($type) can only be the first hop"
-                    }
-                    outbound["detour"] = targetRef.toAnyKxs()
+                val previousTag = checkNotNull(reservedTags[previousEntry.key])
+                val outbound = outboundsByTag.getValue(previousTag)
+                val type = outbound["type"]
+                check(type != SingBoxConstants.TYPE_TAILSCALE && type != SingBoxConstants.TYPE_NETBIRD) {
+                    "${previousEntity.displayName()} ($type) can only be the first hop"
                 }
+                outbound["detour"] = targetRef.toAnyKxs()
             }
 
             val entriesWithContinuation = resolvedChain.links.mapTo(HashSet()) { it.from }
@@ -985,17 +965,45 @@ suspend fun buildConfig(
 
                 val tagOut = reservedTags.getValue(entry.key)
 
-                val pluginPort = ifOrNull(proxyEntity.needExternal()) {
-                    mkPort()
+                val external = proxyEntity.needExternal()
+                if (external && bean is HysteriaBean) {
+                    // Hysteria stores its endpoint separately from AbstractBean.serverPort.
+                    val ports = HopPort.from(bean.serverPorts)
+                    if (ports is HopPort.Single) bean.serverPort = ports.port
                 }
-                if (pluginPort != null) { // external outbound
-                    externalChainMap[pluginPort] = proxyEntity
-                    currentOutbound = Outbound_SOCKSOptions().apply {
-                        type = SingBoxConstants.TYPE_SOCKS
-                        server = LOCALHOST4
-                        server_port = pluginPort
-                    }.asKxsMap()
-                } else { // internal outbound
+                bean.finalAddress = bean.serverAddress
+                bean.finalPort = bean.serverPort
+                var directDial = false
+                var shouldProtect = false
+                if (external) {
+                    val needDirectRoute = entry.key !in entriesWithContinuation
+                    // The test instance has no protect service and relies on the internal relay for isolation.
+                    val canProtect = !forTest && bean.canSelfProtect
+                    val canBypassPluginProcesses = PlatformInfo.isLinux
+                        && !forTest
+                        && isVPN && DataStore.tunAutoRedirect.get() && !networkManagerTun
+                    val canBypass = canBypassPluginProcesses && !bean.canSelfProtect
+                    val canDialDirect = !bean.canMapping || ((canProtect || canBypass) && needDirectRoute)
+                    directDial = canDialDirect
+                    if (!forExport && canDialDirect && canBypass) {
+                        val executable = resolvePluginExecutable(bean)
+                        bypassPluginPaths.add(PlatformFile(executable).canonicalFile().invariantPathString())
+                    }
+                    if (canDialDirect && canProtect && isVPN) { // Only VPN needs protect.
+                        shouldProtect = true
+                    }
+                    if (!canDialDirect) {
+                        bean.finalAddress = LOCALHOST4
+                        bean.finalPort = 0
+                    }
+                }
+
+                val currentOutbound: JSONMap
+                if (external) {
+                    val plugin = buildPluginOutbound(bean, tagOut, directDial, shouldProtect, logLevel, forExport)
+                    if (!forExport) hasPlugins = true
+                    currentOutbound = plugin.asKxsMap()
+                } else {
                     currentOutbound = when (bean) {
                         is ConfigBean -> bean.config.toJsonMapKxs()
 
@@ -1039,6 +1047,11 @@ suspend fun buildConfig(
 
                         is MASQUEBean -> buildSingBoxEndpointMASQUEBean(bean).asKxsMap()
 
+                        is NetBirdBean -> {
+                            vpnWithPushDNS[tagOut] = SingBoxConstants.DNS_TYPE_NETBIRD
+                            buildNetBirdEndpoint(bean, proxyEntity.id)
+                        }
+
                         is TailscaleBean -> {
                             vpnWithPushDNS[tagOut] = SingBoxConstants.DNS_TYPE_TAILSCALE
                             val extraRoutes = if (bean.advertiseFakeDNSRoutes) {
@@ -1057,7 +1070,11 @@ suspend fun buildConfig(
 
                         is AnyTLSBean -> buildSingBoxOutboundAnyTLSBean(bean).asKxsMap()
 
+                        is MieruBean -> buildSingBoxOutboundMieruBean(bean).asKxsMap()
+
                         is JuicityBean -> buildSingBoxOutboundJuicityBean(bean).asKxsMap()
+
+                        is ShadowQUICBean -> buildSingBoxOutboundShadowQUICBean(bean).asKxsMap()
 
                         is NaiveBean -> buildSingBoxOutboundNaiveBean(bean).asKxsMap()
 
@@ -1110,7 +1127,7 @@ suspend fun buildConfig(
                         this["udp_over_tcp"] = true
                     }
 
-                    if (bean !is ProxySetBean && (!forTest || serverDomainStrategy != null)) {
+                    if ((!external || !directDial) && bean !is ProxySetBean && (!forTest || serverDomainStrategy != null)) {
                         this["domain_resolver"] = DomainResolveOptions().apply {
                             server = if (forTest) {
                                 TAG_DNS_LOCAL
@@ -1139,63 +1156,7 @@ suspend fun buildConfig(
                 tagToID[tagOut] = proxyEntity.id
                 outboundsByTag[tagOut] = currentOutbound
 
-                bean.finalAddress = bean.serverAddress
-                bean.finalPort = bean.serverPort
-                var currentInboundTag: String? = null
-                if (pluginPort != null) {
-                    val needDirectRoute = entry.key !in entriesWithContinuation
-                    // The test instance has no protect service and relies on the mapping for isolation.
-                    val canProtect = !forTest && bean.canSelfProtect
-                    val canBypassPluginProcesses = PlatformInfo.isLinux
-                        && !forTest
-                        && isVPN && DataStore.tunAutoRedirect.get() && !networkManagerTun
-                    val canBypass = canBypassPluginProcesses && !bean.canSelfProtect
-                    val canDialDirect = !bean.canMapping || ((canProtect || canBypass) && needDirectRoute)
-                    if (canDialDirect && canBypass) {
-                        val executable = resolvePluginExecutable(bean)
-                        bypassPluginPaths.add(PlatformFile(executable).canonicalFile().invariantPathString())
-                    }
-                    if (canDialDirect && canProtect && isVPN) { // Only VPN needs protect.
-                        protectedPluginPorts.add(pluginPort)
-                    }
-                    if (!canDialDirect) {
-                        val mappingPort = mkPort()
-                        bean.finalAddress = LOCALHOST4
-                        bean.finalPort = mappingPort
-
-                        inbounds!!.add(
-                            Inbound_DirectOptions().apply {
-                                type = SingBoxConstants.TYPE_DIRECT
-                                listen = LOCALHOST4
-                                listen_port = mappingPort
-                                tag = if (entry.referencePath.isEmpty()) {
-                                    "$chainTag-mapping-${proxyEntity.id}"
-                                } else {
-                                    "$chainTag-mapping-${proxyEntity.id}-${entry.referencePath.joinToString("-")}"
-                                }
-
-                                val pair = Pair(bean.serverAddress, bean.serverPort)
-                                mappingOverride.getOrPut(pair) { mutableListOf() }.add(tag!!)
-
-                                currentInboundTag = tag
-
-                                if (needDirectRoute) {
-                                    route!!.rules!!.add(
-                                        Rule_Default().apply {
-                                            inbound = listableOf(tag!!)
-                                            outbound = OutboundReference(TAG_DIRECT)
-                                        }.asKxsMap(),
-                                    )
-                                }
-                            },
-                        )
-                    }
-                }
-
                 outbounds!!.add(currentOutbound)
-                currentInboundTag?.let {
-                    mappingInboundTags[entry.key] = it
-                }
             }
 
             // Keep terminal profiles available for the server domain pre-resolve pass below.
@@ -1875,6 +1836,14 @@ suspend fun buildConfig(
                         }
                     }
 
+                    SingBoxConstants.DNS_TYPE_NETBIRD -> {
+                        SingBoxOptions.NewDNSServerOptions_NetBirdDNSServerOptions().apply {
+                            type = dnsType
+                            tag = dnsTag
+                            endpoint = endpointTag
+                        }
+                    }
+
                     SingBoxConstants.DNS_TYPE_TAILSCALE -> {
                         SingBoxOptions.NewDNSServerOptions_TailscaleDNSServerOptions().apply {
                             type = dnsType
@@ -1937,19 +1906,6 @@ suspend fun buildConfig(
             route!!.default_http_client = TAG_HTTP_CLIENT_DEFAULT
         }
 
-        // mapping for plugin
-        for ([serverInfo, inboundTags] in mappingOverride) {
-            route!!.rules!!.add(
-                0,
-                Rule_Default().apply {
-                    action = SingBoxConstants.ACTION_ROUTE_OPTIONS
-                    inbound = inboundTags.toListable()
-                    override_address = serverInfo.first
-                    override_port = serverInfo.second
-                }.asKxsMap(),
-            )
-        }
-
         if (bypassPluginPaths.isNotEmpty()) {
             route!!.rules!!.add(
                 0,
@@ -1980,8 +1936,7 @@ suspend fun buildConfig(
             kxs.encodeToString(optionsMap.toJsonElementKxs()),
             ConfigMetadata(
                 mainTag = mainTag,
-                externalIndex = externalIndexMap,
-                protectedPluginPorts = protectedPluginPorts,
+                pluginRuntime = pluginRuntime(hasPlugins, logLevel),
                 trafficProfiles = trafficProfiles.values.toList(),
                 tagToID = tagToID,
                 trafficGraph = trafficGraph,

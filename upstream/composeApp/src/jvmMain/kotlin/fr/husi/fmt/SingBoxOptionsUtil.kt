@@ -101,6 +101,9 @@ fun DNSRule_Default.checkEmpty(): Boolean {
     if (ip_cidr?.isNotEmpty() == true) return false
     if (ip_is_private == true) return false
     if (ip_accept_any == true) return false
+    if (ip_match_ptr == true) {
+        return false
+    }
     if (rule_set?.isNotEmpty() == true) return false
     if (domain?.isNotEmpty() == true) return false
     if (domain_suffix?.isNotEmpty() == true) return false
@@ -477,6 +480,7 @@ fun isEndpoint(type: String): Boolean = when (type) {
     SingBoxConstants.TYPE_IKEV2_CLIENT -> true
     SingBoxConstants.TYPE_SSTP_CLIENT -> true
     SingBoxConstants.TYPE_MASQUE_CLIENT -> true
+    SingBoxConstants.TYPE_NETBIRD -> true
     SingBoxConstants.TYPE_TAILSCALE -> true
     else -> false
 }
@@ -500,6 +504,7 @@ fun proxyDisplayName(type: String): String = when (type) {
     SingBoxConstants.TYPE_HYSTERIA2 -> "Hysteria2"
     SingBoxConstants.TYPE_TUIC -> "TUIC"
     SingBoxConstants.TYPE_JUICITY -> "Juicity"
+    SingBoxConstants.TYPE_MIERU -> "Mieru"
     SingBoxConstants.TYPE_SSH -> "SSH"
     SingBoxConstants.TYPE_SHADOWTLS -> "ShadowTLS"
     SingBoxConstants.TYPE_ANYTLS -> "AnyTLS"
@@ -510,6 +515,7 @@ fun proxyDisplayName(type: String): String = when (type) {
     SingBoxConstants.TYPE_IKEV2_CLIENT -> "IKEv2"
     SingBoxConstants.TYPE_SSTP_CLIENT -> "SSTP"
     SingBoxConstants.TYPE_MASQUE_CLIENT -> "MASQUE"
+    SingBoxConstants.TYPE_NETBIRD -> "NetBird"
     SingBoxConstants.TYPE_TAILSCALE -> "Tailscale"
     SingBoxConstants.TYPE_TAILCAT -> "Tailcat"
     else -> type
